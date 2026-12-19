@@ -1,0 +1,9 @@
+/dist/
+/recovery/
+/.publish/
+/.vs/
+**/bin/
+**/obj/
+*.user
+settings.xml*
+settings.before-upgrade.xml
