@@ -55,5 +55,3 @@ Nice Desktop 是一款 Windows 11 桌面 Dock 和应用收纳工具。它可以�
 - 数据保存在本机 `%LOCALAPPDATA%\DeskHarbor.Data`。升级时会将当前配置另存为 `settings.before-upgrade.xml`，其中包含分类和收纳位置，不包含文件本体。使用中请勿手动删除该目录或桌面下的隐藏收纳目录。
 
 在 Windows 11 的 PowerShell 中进入仓库目录，运行 `./build.ps1 -Test`。构建使用系统自带的 .NET Framework 4.x 编译器，无需下载第三方依赖。编译完成后，`dist\Nice Desktop-Setup.exe` 为安装包。`-Test` 会验证本地保存、收纳、恢复等行为；只构建时可省略。开始菜单变化时会标记列表过期，收纳盒打开后再读取应用。鼠标悬停只播放图标动效，收纳盒隐藏 5 秒后释放窗口。Dock 切换跟随 Windows 的前台窗口变化。
-
-动效设计参考：[AI 懵子的演示](https://www.douyin.com/video/7720607114057583898)、Anime.js 的[弹簧](https://animejs.com/documentation/easings/spring/)和[错峰](https://animejs.com/documentation/utilities/stagger/)、[Windows 动效时长](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing)、Genjutsu 的[桌面交互](https://github.com/AThevon/genjutsu/blob/main/skills/_jutsu/desktop-principles/SKILL.md)与[动效原则](https://github.com/AThevon/genjutsu/blob/main/skills/_jutsu/motion-principles/SKILL.md)、[Frontend Design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md)。动画与海湾图使用本机 .NET 绘制，运行时不加载网页或外部资源。
