@@ -9,10 +9,7 @@ namespace DeskHarbor {
         private readonly Control content;
         private Bloom bloom;
         private bool clipped;
-        private Timer transition;
-        private int frameRun;
-        private int framePending;
-        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmFlush();
+        private FrameTimer transition;
         private Timer release;
         private readonly Stopwatch clock = new Stopwatch();
         private bool retracting;
@@ -64,9 +61,9 @@ namespace DeskHarbor {
             sourceIcon = anchor;
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
             MinimumSize = Size.Empty; DoubleBuffered = true;
-            transition = new Timer { Interval = 50 };
-            transition.Tick += delegate {if(clock.ElapsedMilliseconds-lastFrame>=35)Step();};
-            release = new Timer { Interval = 18000 };
+            transition = new FrameTimer();
+            transition.Tick += delegate {Step();};
+            release = new Timer { Interval = 5000 };
             release.Tick += delegate { release.Stop(); if (!Visible && !IsDisposed) Close(); };
             Disposed += delegate { StopFrames();transition.Dispose(); release.Dispose(); ReleaseBloom(); };
             Activated += delegate { ++focusRevision; };
@@ -75,7 +72,7 @@ namespace DeskHarbor {
                 // Focus can switch briefly while presenting the animation or an IME.
                 // An outside click is an explicit dismissal; losing focus alone isn't.
                 var pointer=Cursor.Position;
-                if (sourceIcon.Contains(pointer) || Bounds.Contains(pointer) || !Windows.PointerPressed()) return;
+                if (sourceIcon.Contains(pointer) || destination.Contains(pointer) || !Windows.PointerPressed()) return;
                 int request = ++focusRevision;
                 BeginInvoke((Action)delegate {
                     if (request != focusRevision || IsDisposed || Disposing || !Visible || HasDialog || ContainsFocus || ActiveForm == this) return;
@@ -88,37 +85,25 @@ namespace DeskHarbor {
         }
         private void PositionLauncher(Rectangle anchor) {
             sourceIcon = anchor;
-            destination = LauncherBounds(Screen.FromRectangle(anchor).WorkingArea,anchor,Ui.Scale(this,new Size(940,655)),app.Store.Config.VerticalDock);
-            Bounds=destination;
+            destination = LauncherBounds(Windows.LiveArea(Screen.FromRectangle(anchor)),anchor,Ui.Scale(this,new Size(940,655)),app.Store.Config.VerticalDock);
             StageLauncher();
         }
         private void StageLauncher() {
             amount=MotionEnabled?0:1;
-            if(amount==0)ClipContent();else {Ui.RoundControl(this,28);clipped=false;}
+            if(amount==0)StageContent();else ShowContent();
         }
-        private void ClipContent() {
-            if(clipped)return;
-            var previous=Region; Region=new Region(Rectangle.Empty);
-            if(previous!=null)previous.Dispose();
+        private void StageContent() {
+            Bloom.Stage(this,destination);
             clipped=true;
         }
         private void ShowContent() {
-            if(!clipped)return;
-            Ui.RoundControl(this,28);clipped=false;
-            if(Visible) {grid.UpdateGlass();Update();}
+            if(!clipped && Bounds==destination)return;
+            clipped=false;
+            if(Visible)grid.UpdateGlass();
+            Bloom.Restore(this,destination);
         }
         private void ReleaseBloom() {
             if(bloom!=null){bloom.Dispose();bloom=null;}
-        }
-        internal void Prepare() {
-            // Created on deliberate hover only. No file moves or desktop collection on hover.
-            release.Start();
-            foreach(Control child in Controls) PrepareHandles(child);
-            RefreshContents();
-        }
-        private static void PrepareHandles(Control control) {
-            var handle=control.Handle;
-            foreach(Control child in control.Controls)PrepareHandles(child);
         }
         internal void Reopen(Rectangle anchor) {
             release.Stop(); StopFrames(); ++focusRevision; retracting = false;
@@ -136,6 +121,7 @@ namespace DeskHarbor {
         private void Park() {
             StopFrames(); ++focusRevision;
             Hide();ReleaseBloom(); amount=0; retracting = false; release.Start();
+            if(loading){++revision;loadFailed=true;}
             // Reset filters after hiding, not on the first frame of the next click.
             grid.ClearSelection(); ShowAll();
         }
@@ -161,7 +147,7 @@ namespace DeskHarbor {
                 bloom.MouseDown+=delegate {if(!retracting)FinishOpening();};
                 if(!bloom.PresentFrame(amount))return false;
                 bloom.Show(this);
-                ClipContent();
+                if(!clipped)StageContent();
                 return true;
             } catch(Exception ex) {
                 Debug.WriteLine(ex);return false;
@@ -174,38 +160,14 @@ namespace DeskHarbor {
             retracting = true; from = amount;
             StartFrames();
         }
-        private long lastFrame;
-        private void StopFrames() {
-            System.Threading.Interlocked.Increment(ref frameRun);
-            transition.Stop();clock.Stop();
-        }
-        private void StartFrames() {
-            lastFrame=0;clock.Restart();
-            if(transition.Enabled)return;
-            transition.Start(); // fallback if composition stalls
-            int run=System.Threading.Interlocked.Increment(ref frameRun);
-            Action present=delegate {
-                System.Threading.Interlocked.Exchange(ref framePending,0);
-                if(run==frameRun && !IsDisposed)Step();
-            };
-            // Never block input on vsync. Keep only one frame queued, even during a slow load.
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
-                while(System.Threading.Volatile.Read(ref frameRun)==run) {
-                    long start=Motion.Now;
-                    int result=DwmFlush();
-                    if(result!=0 || Motion.Milliseconds(start)<2)System.Threading.Thread.Sleep(10);
-                    if(System.Threading.Volatile.Read(ref frameRun)!=run)return;
-                    if(System.Threading.Interlocked.Exchange(ref framePending,1)!=0)continue;
-                    try { BeginInvoke(present); } catch(InvalidOperationException){return;}
-                }
-            });
-        }
+        private void StopFrames(){transition.Stop();clock.Stop();}
+        private void StartFrames(){clock.Restart();transition.Start();}
         private void Step() {
             if (IsDisposed || !transition.Enabled) return;
-            lastFrame=clock.ElapsedMilliseconds;
+
             if (HasDialog) { FinishOpening(); return; }
             double distance = retracting ? from : 1-from;
-            double duration = (retracting ? 147 : 242)*Math.Max(.36,Math.Sqrt(distance));
+            double duration = (retracting ? Motion.CollapseMs : Motion.ExpandMs)*Math.Max(.36,Math.Sqrt(distance));
             double t = Motion.Enabled ? Math.Min(1,clock.Elapsed.TotalMilliseconds/duration) : 1;
             amount=Motion.Reveal(from,retracting,t);
             if (t<1 && bloom!=null) {

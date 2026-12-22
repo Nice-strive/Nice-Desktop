@@ -17,6 +17,12 @@ namespace DeskHarbor {
         public const string Fun = "fun", Tools = "tools", Files = "files", Unclassified = "unclassified";
         [DataMember] public List<LibraryCategory> Categories = Defaults();
         [DataMember] public Dictionary<string,string> Assignments = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        [DataMember] public Dictionary<string,string> DisplayNames = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        internal string DisplayName(LibraryItem item){
+            string alias;if(DisplayNames.TryGetValue(item.Key,out alias))return alias;
+            foreach(var key in item.PreviousKeys)if(DisplayNames.TryGetValue(key,out alias))return alias;
+            return item.Name;
+        }
         [DataMember] public List<string> AddedPaths = new List<string>();
         [DataMember] public HashSet<string> Chosen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         [DataMember] public HashSet<string> Outside = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -30,6 +36,7 @@ namespace DeskHarbor {
         public static bool IsDefault(string id) { return id == Fun || id == Tools || id == Files; }
         [OnDeserialized] private void RestoreCollections(StreamingContext context) {
             Categories = Categories ?? Defaults();
+            DisplayNames=DisplayNames==null?new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase):new Dictionary<string,string>(DisplayNames,StringComparer.OrdinalIgnoreCase);
             Assignments = Assignments == null ? new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase) :
                 new Dictionary<string,string>(Assignments,StringComparer.OrdinalIgnoreCase);
             AddedPaths = AddedPaths ?? new List<string>();
@@ -40,6 +47,7 @@ namespace DeskHarbor {
         public CatalogSettings Copy() {
             return new CatalogSettings { Categories = Categories.Select(c => new LibraryCategory { Id = c.Id, Name = c.Name }).ToList(),
                 Assignments = new Dictionary<string,string>(Assignments,StringComparer.OrdinalIgnoreCase), AddedPaths = new List<string>(AddedPaths),
+                DisplayNames=new Dictionary<string,string>(DisplayNames,StringComparer.OrdinalIgnoreCase),
                 Outside=new HashSet<string>(Outside,StringComparer.OrdinalIgnoreCase),Chosen = new HashSet<string>(Chosen,StringComparer.OrdinalIgnoreCase) };
         }
         public bool Includes(LibraryItem item) {

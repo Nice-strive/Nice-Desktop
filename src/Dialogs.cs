@@ -181,7 +181,7 @@ namespace DeskHarbor {
         public PositionDialog(Settings settings) {
             Ui.Form(this,"Dock 大小与位置",540,495); StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
-            Rectangle monitor = Screen.PrimaryScreen.Bounds, work = Screen.PrimaryScreen.WorkingArea;
+            Rectangle monitor = Screen.PrimaryScreen.Bounds, work = Windows.LiveArea(Screen.PrimaryScreen);
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(20) };
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -196,7 +196,7 @@ namespace DeskHarbor {
             int rangeY = Math.Max(monitor.Height,(int)Math.Min(30000,shifts.Max(p=>Math.Abs((long)p.Y))));
             x = Number(rangeX,settings.OffsetX); y = Number(rangeY,shifts[orientation.SelectedIndex].Y);
             sizeSlider = new Level(Settings.MaxScale,"Dock 大小百分比") { Minimum=Settings.MinScale,Value=settings.DockScale,LargeChange=10,
-                Dock=DockStyle.None,BackColor=Ui.Paper,Size=Ui.Scale(this,new Size(300,30)),Margin=new Padding(9,0,9,0) };
+                Dock=DockStyle.None,BackColor=BackColor,Size=Ui.Scale(this,new Size(260,32)),Margin=new Padding(8,0,8,0) };
             var basis = Ui.Scale(this,new Size(57,50));
             Func<int> taskbar=()=>DeskHarbor.Dock.TaskbarHeight(monitor,work,Vertical,AlignTaskbar);
             var preview = new PositionPreview(monitor,work,() => new DeskHarbor.Dock.LayoutInfo(settings,Percent,Vertical?work.Height:work.Width,basis,0,Vertical).Size,() => new Point(X,Y),()=>Vertical,taskbar) { Dock = DockStyle.Fill, Margin = new Padding(0,6,0,12) };
@@ -205,15 +205,21 @@ namespace DeskHarbor {
                 x.Value=Math.Max(x.Minimum,Math.Min(x.Maximum,pos.X));y.Value=Math.Max(y.Minimum,Math.Min(y.Maximum,pos.Y));preview.Invalidate();
             };
             layout.Controls.Add(preview,0,2);
-            var scaleRow = Ui.Row(); var value = Ui.Label(Percent+"%",Ui.Bold,Ui.Accent);
-            scaleRow.Controls.AddRange(new Control[] { Ui.Label("栏大小",Ui.Bold,Ui.Ink),sizeSlider,value });
+            var scaleRow = Ui.Row();
+            var value=new NumericUpDown{Minimum=Settings.MinScale,Maximum=Settings.MaxScale,Value=Percent,AccessibleName="Dock 大小百分比",Font=Ui.Bold,TextAlign=HorizontalAlignment.Center,Width=Ui.Scale(this,new Size(68,0)).Width};
+            var scaleLabel=Ui.Label("栏大小",Ui.Bold,Ui.Ink);scaleLabel.MinimumSize=new Size(65,24);scaleLabel.TextAlign=ContentAlignment.MiddleLeft;
+            var unit=Ui.Label("%",Ui.Bold,Ui.Accent);unit.Margin=new Padding(1,5,0,0);
+            scaleRow.Controls.AddRange(new Control[] {scaleLabel,sizeSlider,value,unit});
             layout.Controls.Add(scaleRow,0,3);
-            sizeSlider.ValueChanged += delegate { value.Text = Percent+"%"; preview.Invalidate(); };
+            sizeSlider.ValueChanged += delegate {value.Value=Percent;preview.Invalidate();};
+            value.ValueChanged+=delegate {sizeSlider.Value=(int)value.Value;};
+            BackColorChanged+=delegate {sizeSlider.BackColor=BackColor;};
             layout.Controls.Add(Axis("横向 X",x,"负值向左，正值向右"),0,4);
             var yRow=Axis("纵向 Y",y,"负值向上，正值向下");layout.Controls.Add(yRow,0,5);
             EventHandler sync=delegate {
                 align.Enabled=!Vertical;y.Enabled=Vertical || !AlignTaskbar;
-                yRow.Controls[2].Text=y.Enabled?"像素  ·  负值向上，正值向下":taskbar()>0?"已贴底，取消重合可调高度":"底部任务栏不可用，显示在工作区";
+                preview.Flush=AlignTaskbar && settings.HideTaskbar && work.Bottom==monitor.Bottom;
+                yRow.Controls[2].Text=y.Enabled?"像素  ·  负值向上，正值向下":taskbar()>0 || settings.HideTaskbar?"已贴底，取消重合可调高度":"底部任务栏不可用，显示在工作区";
                 preview.Invalidate();
             };
             orientation.SelectedIndexChanged+=sync;align.CheckedChanged+=sync;sync(this,EventArgs.Empty);
@@ -235,6 +241,7 @@ namespace DeskHarbor {
         }
 
         private sealed class PositionPreview : Control {
+            internal bool Flush;
             private Bitmap coast;
             protected override void Dispose(bool disposing) {if(disposing && coast!=null)coast.Dispose();base.Dispose(disposing);}
             private readonly Rectangle monitor, work;
@@ -258,7 +265,9 @@ namespace DeskHarbor {
                 if(size.Width<2 || size.Height<2)return;
                 if(coast==null || coast.Size!=size) { if(coast!=null)coast.Dispose();coast=Studio.Coast(size); }
                 using (var screen = Ui.Round(Rectangle.Round(bounds),9)) {
-                    var clipped=g.Save();g.SetClip(screen);g.DrawImage(coast,bounds);g.Restore(clipped);
+                    using(var texture=new TextureBrush(coast,WrapMode.Clamp)) {
+                        texture.TranslateTransform(bounds.Left,bounds.Top);g.FillPath(texture,screen);
+                    }
                     float band=(monitor.Bottom-work.Bottom)*scale;
                     if(band>0){
                         var state=g.Save();g.SetClip(screen);
@@ -268,15 +277,15 @@ namespace DeskHarbor {
                 }
                 Size dock = measure();
                 bool vertical=isVertical();
-                Point shift = offsets(), pos = DeskHarbor.Dock.Position(work,dock,shift.X,shift.Y,vertical,taskbar());
+                Point shift = offsets(), pos = DeskHarbor.Dock.Position(work,dock,shift.X,shift.Y,vertical,taskbar(),Flush);
                 float bw = Math.Max(vertical?6:13,dock.Width*scale), bh = Math.Max(vertical?13:6,dock.Height*scale);
                 float bx = Math.Min(bounds.Right-bw,bounds.Left+(pos.X-monitor.Left)*scale);
                 float by = Math.Min(bounds.Bottom-bh,bounds.Top+(pos.Y-monitor.Top)*scale);
-                using (var fill = new SolidBrush(Ui.Ink))
+                using (var fill = new SolidBrush(Ui.Raised))
                 using (var bar = Ui.Round(Rectangle.Round(new RectangleF(bx,by,bw,bh)),(int)Math.Min(bw,bh)/3)) {g.FillPath(fill,bar);g.DrawPath(Pens.White,bar);}
                 float dot=Math.Min(bw,bh)*.38f;
                 int count = Math.Max(1,(int)Math.Round(vertical?bh/bw:bw/bh));
-                for (int i=0; i<count; ++i) g.FillEllipse(Brushes.White,bx+bw*(vertical?.5f:(i+.5f)/count)-dot/2,by+bh*(vertical?(i+.5f)/count:.5f)-dot/2,dot,dot);
+                for (int i=0; i<count; ++i) g.FillEllipse(Brushes.RoyalBlue,bx+bw*(vertical?.5f:(i+.5f)/count)-dot/2,by+bh*(vertical?(i+.5f)/count:.5f)-dot/2,dot,dot);
             }
         }
     }

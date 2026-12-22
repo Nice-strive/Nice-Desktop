@@ -17,6 +17,65 @@ namespace DeskHarbor {
         private static bool IsLink(string path) {
             return new[]{".lnk",".url",".appref-ms"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);
         }
+        internal static string RenamePath(Store store,LibraryItem item){
+            if(item.App!=null || item.Shell || IsLink(item.Target) || !item.Folder && Windows.LaunchExtension(item.Target))return null;
+            var path=DeletePath(store,item);
+            if(path==null && item.Pin!=null && item.Folder && !item.Pin.ShellApp)path=item.Pin.Home??item.Pin.Target;
+            if(path==null || Store.Within(path,store.Desk) || Store.Within(path,store.Root) || Store.Within(store.Root,path) ||
+                Store.Within(store.Vault,path) || Store.Within(path,System.Windows.Forms.Application.ExecutablePath) || Path.GetDirectoryName(path)==null)return null;
+            return path;
+        }
+        internal static void Rename(Store store,LibraryItem item,string path,string name){
+            name=name.Trim();if(name.Length==0 || name.Length>255)throw new IOException("请输入有效名称。");
+            if(!Store.Same(path,RenamePath(store,item)))throw new IOException("项目已变化，请刷新后重试。");
+            var c=store.Config;var old=c.Library;var copy=old.Copy();
+            if(path==null){
+                foreach(var key in item.PreviousKeys.Concat(new[]{item.Key}))copy.DisplayNames.Remove(key);
+                if(name!=item.Name)copy.DisplayNames[item.Key]=name;
+                c.Library=copy;try{store.Save();}catch{c.Library=old;throw;}return;
+            }
+            if(name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 || name.EndsWith(".") || name.StartsWith("~") || name.StartsWith(".DeskHarbor-",StringComparison.OrdinalIgnoreCase) ||
+               System.Text.RegularExpressions.Regex.IsMatch(name,@"^(con|prn|aux|nul|com[0-9]|lpt[0-9]) *(\.|$)",System.Text.RegularExpressions.RegexOptions.IgnoreCase))throw new IOException("请使用有效的 Windows 文件名。");
+            string ext=item.Folder?"":Path.GetExtension(path);
+            if(!name.EndsWith(ext,StringComparison.OrdinalIgnoreCase))name+=ext;
+            var dest=Path.Combine(Path.GetDirectoryName(path),name);
+            if(dest==path)return;
+            if(Store.Exists(dest) || c.Entries.Concat(c.CatalogShortcuts).Any(e=>Store.Same(e.Home,dest)))throw new IOException("已有同名项目，请换一个名称。");
+            if(Store.Same(name,"desktop.ini") || Store.Same(dest,store.Vault))throw new IOException("不能使用此系统名称。");
+            var source=item.DesktopShortcuts.FirstOrDefault(e=>Store.Same(e.Home,path));
+            if(source!=null && source.PendingHome!=null)throw new IOException("恢复尚未完成，请先恢复桌面。");
+            bool held=source!=null && !source.HideInPlace && Store.Exists(source.Held);
+            if(held && Store.Exists(path))throw new IOException("桌面有同名项目，请先核对文件。");
+            string physical=held?source.Held:path;
+            if(!Store.Same(item.Target,physical) || Directory.Exists(physical)!=item.Folder || (File.GetAttributes(physical)&(FileAttributes.ReparsePoint|FileAttributes.System))!=0)
+                throw new IOException("请在资源管理器中核对此项目。");
+            // A stored folder keeps its private slot; only its restore name changes.
+            Func<string,string> remap=p=>p!=null && Store.Within(path,p)?dest+p.Substring(path.Length):p;
+            Func<string,string> keyMap=k=>k.StartsWith("path:",StringComparison.OrdinalIgnoreCase)?Library.PathKey(remap(k.Substring(5))):k;
+            copy.AddedPaths=copy.AddedPaths.Select(remap).ToList();
+            copy.Chosen=new HashSet<string>(copy.Chosen.Select(keyMap),StringComparer.OrdinalIgnoreCase);
+            copy.Outside=new HashSet<string>(copy.Outside.Select(keyMap),StringComparer.OrdinalIgnoreCase);
+            foreach(var map in new[]{copy.Assignments,copy.DisplayNames})foreach(var pair in map.ToArray()){
+                var target=keyMap(pair.Key);if(pair.Key==target)continue;
+                map.Remove(pair.Key);map[target]=pair.Value;
+            }
+            var exceptions=c.CatalogDesktopExceptions;
+            var affected=c.Entries.Concat(c.CatalogShortcuts).Where(e=>!e.ShellApp && Store.Within(path,e.Home??e.Target))
+                .Select(e=>new{Entry=e,e.Target,e.Home,e.Name}).ToArray();
+            Action<string,string> move=(from,to)=>{if(item.Folder)Directory.Move(from,to);else File.Move(from,to);};
+            if(!held)move(path,dest);
+            try{
+                foreach(var p in affected){
+                    p.Entry.Target=remap(p.Target);p.Entry.Home=remap(p.Home);
+                    if(Store.Same(p.Home??p.Target,path))p.Entry.Name=name;
+                }
+                c.CatalogDesktopExceptions=exceptions.Select(remap).ToList();c.Library=copy;store.Save();
+            }catch{
+                c.Library=old;c.CatalogDesktopExceptions=exceptions;
+                foreach(var p in affected){p.Entry.Target=p.Target;p.Entry.Home=p.Home;p.Entry.Name=p.Name;}
+                if(!held)move(dest,path);throw;
+            }
+        }
         private static string MakeLink(Store store,LibraryItem item) {
             string source=item.Target;
             if(!item.Shell && (!Store.Exists(source) || Store.Within(store.Vault,source)))throw new IOException("找不到原项目，已保留收纳盒入口。");

@@ -8,9 +8,25 @@ using System.Windows.Forms;
 
 namespace DeskHarbor {
     internal sealed partial class Catalog : Form {
+        internal bool Native {get{return grid!=null && grid.Native && !Printing;}}
+        internal bool Printing;
+        protected override void WndProc(ref Message m) {
+            if(m.Msg!=0x317 && m.Msg!=0x318){base.WndProc(ref m);return;}
+            bool previous=Printing;Printing=true;
+            try{base.WndProc(ref m);}finally{Printing=previous;}
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) { Material.Chrome(this,e.Graphics); }
+        private sealed class BarLayout : TableLayoutPanel {
+            public BarLayout(){DoubleBuffered=true;}
+            protected override void OnPaintBackground(PaintEventArgs e){Material.Chrome(this,e.Graphics);}
+        }
+        private sealed class ToolRow : FlowLayoutPanel {
+            public ToolRow(){DoubleBuffered=true;}
+            protected override void OnPaintBackground(PaintEventArgs e){Material.Chrome(this,e.Graphics);}
+        }
         private readonly Harbor app;
         private readonly IconGrid grid = new IconGrid(true) { AccessibleName = "应用与文件列表" };
-        private readonly ListBox categories;
+        private readonly CategoryStrip categories;
         private int dropIndex = -1;
         private readonly Ui.SearchInput search = new Ui.SearchInput { AccessibleName = "搜索应用、文件或文件夹" };
         private readonly Label status = new Ui.GlassLabel("正在读取应用和文件…");
@@ -23,7 +39,7 @@ namespace DeskHarbor {
         private readonly ToolStripItem unlink, rename, delete, earlier, later;
         private readonly Button pick;
         private readonly Button more=Ui.Button("添加文件或文件夹  ▾",false);
-        private readonly FlowLayoutPanel actions=new FlowLayoutPanel { Dock=DockStyle.Fill, AutoSize=true,WrapContents=true,Margin=Padding.Empty };
+        private readonly FlowLayoutPanel actions=new ToolRow { Dock=DockStyle.Fill, AutoSize=true,WrapContents=true,Margin=Padding.Empty };
         private readonly LibraryCategory all = new LibraryCategory { Id = "", Name = "全部" };
         private readonly LibraryCategory unclassified = new LibraryCategory { Id = CatalogSettings.Unclassified, Name = "未分类" };
         private List<AppItem> scanned;
@@ -38,61 +54,61 @@ namespace DeskHarbor {
         public Catalog(Harbor app,Rectangle anchor) {
             this.app = app;
             Ui.Form(this,"应用与文件 · " + Store.Product,935,635);
-            categories = Ui.Navigation(this,"分类",index => index == dropIndex);
+            categories = new CategoryStrip(index => index == dropIndex);
             var cfg = app.Store.Config;
             ApplyGlass(cfg.Enabled && cfg.Glass && !SystemInformation.HighContrast ? cfg.GlassStrength : 0);
             MinimumSize = Ui.Scale(this,new Size(730,490));
-            if (!anchor.IsEmpty) ConfigureLauncher(anchor);
+            if (!anchor.IsEmpty) {Padding=Padding.Empty;ConfigureLauncher(anchor);}
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4, Padding = new Padding(15,15,15,9) };
+            var body = new BarLayout { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = IsLauncher ? new Padding(21,15,21,14) : new Padding(15,9,15,8) };
             content=body;
-            body.SizeChanged += delegate { Ui.RoundControl(body,IsLauncher ? 23 : 9); };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,Ui.Scale(this,new Size(165,0)).Width));
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute,Ui.Scale(this,new Size(0,30)).Height));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute,Ui.Scale(this,new Size(0,51)).Height));
+            body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute,Ui.Scale(this,new Size(0,26)).Height));
             body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var title = new Ui.GlassLabel("应用与文件",Ui.Title,Ui.Ink); body.Controls.Add(title,0,0);
-            var searchRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0,0,0,8), Padding = new Padding(0,5,0,2) };
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var header=new ToolRow{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false};
+            var tabs=new BarLayout{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+            tabs.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            tabs.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tabs.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tabs.Controls.Add(categories,0,0);body.Controls.Add(tabs,0,0);
+            var searchRow = new BarLayout { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = Padding.Empty, Padding = new Padding(0,3,0,0) };
             searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for(int i=0;i<3;i++)searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            searchRow.Controls.Add(new Ui.SearchField(search),0,0);
+            searchRow.Controls.Add(new Ui.SearchField(search){BackColor=Ui.Paper},0,0);
             visibility.AccessibleName = "桌面显示状态";
             visibility.MinimumSize = Ui.Scale(this,new Size(112,27));
             visibility.Click += delegate { filters.OpenAt(visibility); };
             searchRow.Controls.Add(visibility,1,0);
             refresh = Ui.Button("刷新",false); searchRow.Controls.Add(refresh,2,0);
-            pick = Ui.Button("＋ 挑选项目",true); searchRow.Controls.Add(pick,3,0);
+            pick = Ui.Button("＋ 挑选项目",true); header.Controls.Add(pick);
             pick.Click += delegate { PickItems(); };
-            body.Controls.Add(searchRow,1,0);
-            categories.Margin = new Padding(0,3,9,7);
-            categories.SizeChanged+=delegate {Ui.RoundControl(categories,16);};
+            body.Controls.Add(searchRow,0,3);
+            categories.Margin = new Padding(0,0,8,8);
             grid.BackColor = Ui.Surface;
-            grid.Margin = new Padding(0,3,0,11);
-            grid.SizeChanged += delegate { Ui.RoundControl(grid,18); };
-            body.Controls.Add(categories,0,1);body.SetRowSpan(categories,2);body.Controls.Add(grid,1,1);
-            body.Controls.Add(status,1,2);
+            grid.Margin = new Padding(0,0,0,9);
+            body.Controls.Add(grid,0,1);body.Controls.Add(status,0,2);
 
-            var categoryActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0) };
+            header.Dock=DockStyle.None;header.Anchor=AnchorStyles.Right;header.Margin=new Padding(0,0,0,4);
             var groupMenu = Ui.Menu();
             groupMenu.Add("\uE8F4","新建分类…",delegate { Ui.Try(this,()=>EditCategory(null)); });
             groupMenu.Divide();
-            earlier = groupMenu.Add("\uE74A","上移分类",delegate { Ui.Try(this,()=>MoveCategory(-1)); });
-            later = groupMenu.Add("\uE74B","下移分类",delegate { Ui.Try(this,()=>MoveCategory(1)); });
+            earlier = groupMenu.Add("\uE72B","左移分类",delegate { Ui.Try(this,()=>MoveCategory(-1)); });
+            later = groupMenu.Add("\uE72A","右移分类",delegate { Ui.Try(this,()=>MoveCategory(1)); });
             groupMenu.Add("\uE8CB","按分类名称排序",delegate { Ui.Try(this,()=>MoveCategory(0)); });
             groupMenu.Divide();
             rename = groupMenu.Add("\uE8AC","重命名分类…",delegate { Ui.Try(this,()=>EditCategory(SelectedGroup)); });
             delete = groupMenu.Add("\uE74D","删除分类…",delegate { Ui.Try(this,DeleteCategory); },null,true);
             categories.ContextMenuStrip = groupMenu;
-            categories.MouseDown += delegate(object s,MouseEventArgs e) { int i = categories.IndexFromPoint(e.Location); if (e.Button == MouseButtons.Right && i >= 0) categories.SelectedIndex = i; };
-            var manage = Ui.Button("管理分类  ▾",false); categoryActions.Controls.Add(manage);
+            var manage = Ui.Button("管理分类  ▾",false); header.Controls.Add(manage);header.Controls.SetChildIndex(manage,0);
             manage.Click += delegate { groupMenu.OpenAt(manage); };
-            body.Controls.Add(categoryActions,0,3);
+            tabs.Controls.Add(header,1,0);
             open = ButtonAt(actions,"打开",false,OpenItem); pin = ButtonAt(actions,"添加到 Dock",false,PinItem);
             move = ButtonAt(actions,"移动到分类…",true,MoveItems);
             hideDesktop = ButtonAt(actions,"从桌面隐藏",false,()=>ChangeVisibility(true));
             restoreDesktop = ButtonAt(actions,"放回桌面",false,()=>ChangeVisibility(false));
-            more.AutoSizeMode=AutoSizeMode.GrowAndShrink;actions.Controls.Add(more);
+            more.AutoSizeMode=AutoSizeMode.GrowAndShrink;searchRow.Controls.Add(more,3,0);
             extras = Ui.Menu();
             extras.Add("\uE8A5","添加文件…",delegate { Ui.Try(this,AddFiles); },"支持一次选择多个文件");
             extras.Add("\uE8B7","添加文件夹…",delegate { Ui.Try(this,AddFolder); },"保留文件夹原来的位置");
@@ -104,7 +120,7 @@ namespace DeskHarbor {
                 zone.AllowDrop = true; zone.DragEnter += Dragging; zone.DragOver += Dragging;
                 zone.DragLeave += delegate { Highlight(-1); }; zone.DragDrop += Dropped;
             }
-            body.Controls.Add(actions,1,3); Controls.Add(body);
+            body.Controls.Add(actions,0,4); Controls.Add(body);
 
             delay = new SearchDelay(search,Filter);
             foreach (string filter in new[] {"所有项目","桌面可见","桌面已隐藏"}) {
@@ -113,9 +129,7 @@ namespace DeskHarbor {
             }
             Disposed += delegate { filters.Dispose(); };
             categories.SelectedIndexChanged += delegate { if (!filling) { delay.Apply();grid.RevealGroup(); } };
-            categories.MouseClick += delegate(object sender,MouseEventArgs e) {
-                if (e.Button == MouseButtons.Left && categories.IndexFromPoint(e.Location) == 0) ShowAll();
-            };
+            categories.ResetFilters=ShowAll;
             grid.SelectedIndexChanged += delegate { if (!selecting) UpdateSelection(); };
             grid.DoubleClick += delegate { Ui.Try(this,OpenItem); };
             grid.MenuRequested = point=>Ui.Try(this,()=>ItemMenu(point));
@@ -130,6 +144,7 @@ namespace DeskHarbor {
                 if(IsLauncher && transition.Enabled)FinishOpening();
                 if (e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; }
                 if (e.Control && e.KeyCode == Keys.A && grid.Focused) { SelectAllResults(); e.SuppressKeyPress = true; }
+                if (e.KeyCode==Keys.F2 && grid.Focused){e.SuppressKeyPress=true;Ui.Try(this,()=>RenameItem(Current));}
             };
             SetVisibilityFilter(0);LoadGroups(""); UpdateButtons();
         }
@@ -151,6 +166,7 @@ namespace DeskHarbor {
             WithDialog(delegate { result = new ShellMenu().Show(this,item,point,path,unlink.Enabled); return DialogResult.OK; });
             if (IsDisposed) return;
             if (result == ShellMenu.Move) MoveItems();
+            else if(result==ShellMenu.Rename)RenameItem(item);
             else if(result==ShellMenu.Return) ToDesktop(item);
             else if(result==ShellMenu.Delete) DeleteItem(item,path);
             else if(result==ShellMenu.Unlink && Current==item) RemoveFileLink();
@@ -158,6 +174,21 @@ namespace DeskHarbor {
             else if (result == ShellMenu.Invoked && IsLauncher && !ContainsFocus) Dismiss();
         }
 
+        private void RenameItem(LibraryItem item){
+            if(item==null || item!=Current || loading || !ResultsReady())return;
+            string path=DesktopActions.RenamePath(app.Store,item);
+            string ext=path!=null && !item.Folder?Path.GetExtension(path):"";
+            string initial=path==null?Data.DisplayName(item):Path.GetFileName(path);
+            using(var sheet=new DetailSheet("重命名",path==null?"只更改收纳盒中的显示名称，保留原程序。":"同时更改磁盘上的名称，保留原分类。",240)){
+                var name=new TextBox{Text=initial,MaxLength=255};sheet.AddInput(path==null?"显示名称":"新名称",name);
+                sheet.Shown+=delegate{name.Select(0,Math.Max(0,initial.Length-ext.Length));};
+                name.TextChanged+=delegate{sheet.SaveButton.Enabled=name.Text.Trim().Length>0;};
+                if(WithDialog(()=>sheet.ShowDialog(this))!=DialogResult.OK || IsDisposed || initial==name.Text.Trim())return;
+                if(item!=Current || loading)throw new IOException("列表已更新，请重新选择项目。");
+                DesktopActions.Rename(app.Store,item,path,name.Text);
+                search.Clear();if(path!=null)app.DesktopItemDeleted();RefreshContents();
+            }
+        }
         private async void ToDesktop(LibraryItem item) {
             if(item==null || item!=Current || loading || !ResultsReady()){status.Text="列表正在更新，请稍后再拖动。";return;}
             bool done=false;
@@ -207,12 +238,11 @@ namespace DeskHarbor {
         }
 
         private void LoadGroups(string selected) {
-            filling = true; categories.BeginUpdate();
+            filling = true; Highlight(-1);
             try {
-                categories.Items.Clear(); categories.Items.Add(all); categories.Items.Add(unclassified); categories.Items.AddRange(Data.Categories.Cast<object>().ToArray());
                 var category = selected == CatalogSettings.Unclassified ? unclassified : Data.Categories.FirstOrDefault(c => c.Id == selected);
-                categories.SelectedItem = category ?? all;
-            } finally { categories.EndUpdate(); filling = false; }
+                categories.Bind(new[]{all,unclassified}.Concat(Data.Categories).ToArray(),category ?? all);
+            } finally { filling = false; }
         }
 
         private void UpdateButtons() {
@@ -240,9 +270,9 @@ namespace DeskHarbor {
         private void UpdateSelection() {
             var count = grid.Count;
             bool filtered=search.TextLength!=0 || visibilityFilter!=0 || SelectedGroup.Length>0;
-            grid.EmptyHint=loading?null:filtered?"没有匹配的项目\n点左侧「全部」清除筛选，或拖入文件。":"收纳盒还是空的\n点右上角「＋ 挑选项目」，或把桌面文件拖到这里。";
+            grid.EmptyHint=loading?null:filtered?"没有匹配的项目\n点顶部「全部」清除筛选，或拖入文件。":"收纳盒还是空的\n点右上角「＋ 挑选项目」，或把桌面文件拖到这里。";
             status.Text = loading ? (count > 0 ? "已显示 " + count + " 个项目 · 正在更新应用列表…" : "正在读取应用和文件…") :
-                count+" 个项目    ·    "+(grid.SelectionCount==0 ? "双击打开，按 Ctrl 或 Shift 多选。拖到左侧分类即可添加。" : "已选 "+grid.SelectionCount+" 个    ·    "+(grid.SelectionCount==1?"拖回桌面可移出收纳盒，Esc 取消。":"可以一次移动到同一个分类。"));
+                count+" 个项目    ·    "+(grid.SelectionCount==0 ? "双击打开，按 Ctrl 或 Shift 多选。可将桌面文件拖到顶部分类。" : "已选 "+grid.SelectionCount+" 个    ·    "+(grid.SelectionCount==1?"拖回桌面可移出收纳盒，Esc 取消。":"可以一次移动到同一个分类。"));
             UpdateButtons();
         }
 
@@ -253,6 +283,7 @@ namespace DeskHarbor {
 
         internal async void RefreshContents(bool reloadApps = false,bool collectMatches = false) {
             if (reloadApps) scanned = null;
+            if(IsLauncher && !Visible) {++revision;loadFailed=true;return;}
             await Reload(false,collectMatches);
         }
 
@@ -261,14 +292,10 @@ namespace DeskHarbor {
             loading = true; UpdateButtons(); status.Text = "正在读取应用和文件…";
             string error = null;
             try {
-                var initialScan = collectMatches && !scanApps && scanned == null ? Windows.GetAppsAsync(false,true) : null;
+                var readApps = scanned == null || scanApps ? Windows.GetAppsAsync(scanApps,true) : null;
                 if (scanApps || collectMatches) {
-                    bool wasCollecting = app.Store.IsCatalogCollected && app.Store.Config.AutoHideDesktop;
-                    await app.SyncCatalogShortcuts(scanApps);
+                    await app.SyncCatalogShortcuts();
                     if (IsDisposed || request != revision) return;
-                    if (scanApps && wasCollecting) scanned = await Windows.GetAppsAsync(false,true);
-                    if (IsDisposed || request != revision) return;
-                    if (wasCollecting) scanApps = false;
                 }
                 var store = app.Store;
                 var desktopEntries = store.Config.CatalogShortcuts.Concat(store.Config.Entries.Where(e=>e.Home != null)).ToArray();
@@ -276,7 +303,6 @@ namespace DeskHarbor {
                     store.Config.CatalogShortcuts.Where(e => e.HideInPlace).Select(Library.HiddenDesktopItem).Concat(
                         store.Config.Entries.Where(e => e.Folder || e.HideInPlace || (e.Home == null && !e.ShellApp && String.Equals(Path.GetExtension(e.Target),".lnk",StringComparison.OrdinalIgnoreCase)))
                         .Select(Library.FolderPin)).ToArray());
-                var readApps = initialScan ?? (scanned == null || scanApps ? Windows.GetAppsAsync(scanApps,true) : null);
                 var newFiles = await readFiles;
                 if (IsDisposed || request != revision) return;
                 files = newFiles;
@@ -312,14 +338,14 @@ namespace DeskHarbor {
             var results = apps.Concat(files)
                 .Where(i => Data.Listed(i,app.Store.Config.OnlySelected) && (group.Length == 0 || Data.CategoryFor(i) == group) &&
                     (visibilityFilter == 0 || (visibilityFilter == 1 ? i.CanHide : i.CanRestore)) &&
-                    (i.Name.IndexOf(query,StringComparison.CurrentCultureIgnoreCase) >= 0 || i.Target.IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    (Data.DisplayName(i).IndexOf(query,StringComparison.CurrentCultureIgnoreCase)>=0 || i.Name.IndexOf(query,StringComparison.CurrentCultureIgnoreCase) >= 0 || i.Target.IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0 ||
                      i.DesktopShortcuts.Any(e=>e.Name.IndexOf(query,StringComparison.CurrentCultureIgnoreCase)>=0)))
-                .OrderBy(i => i.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
+                .OrderBy(i => Data.DisplayName(i),StringComparer.CurrentCultureIgnoreCase).ToArray();
             selecting = true;
             try {
                 var names = Data.Categories.ToDictionary(c=>c.Id,c=>c.Name);
                 names[CatalogSettings.Unclassified] = unclassified.Name;
-                grid.SetItems(results.Select(i => new IconItem(i.Name,i.Target,i.Shell,i.Folder,i,
+                grid.SetItems(results.Select(i => new IconItem(Data.DisplayName(i),i.Target,i.Shell,i.Folder,i,
                     names[Data.CategoryFor(i)] + " · " + i.Hint)));
             } finally { selecting = false; }
             UpdateSelection();
@@ -364,7 +390,7 @@ namespace DeskHarbor {
 
         private void Highlight(int index) {
             if (index == dropIndex) return;
-            dropIndex = index; categories.Invalidate();
+            dropIndex = index; categories.Invalidate(true);
         }
         private void Dragging(object sender,DragEventArgs e) {
             int index = sender == categories ? categories.IndexFromPoint(categories.PointToClient(new Point(e.X,e.Y))) : categories.SelectedIndex;

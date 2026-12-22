@@ -11,6 +11,7 @@ namespace DeskHarbor {
     internal static class Program {
         [STAThread] public static int Main(string[] args) {
             Windows.InitDpi();
+            if(args.Length==2 && args[0]=="--restore-taskbar")return TaskbarSession.Guard(args[1]);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using (var instance = new Mutex(false,Store.InstanceMutex)) {
@@ -38,6 +39,12 @@ namespace DeskHarbor {
         public readonly Store Store;
         private ControlPanel panel;
         private Dock dock;
+        internal readonly TaskbarSession Bars=new TaskbarSession();
+        internal IList<RunningApp> Tasks {get{return dock==null?null:dock.Tasks;}}
+        internal HashSet<string> OpenPins {get{return dock==null?null:dock.OpenPins;}}
+        internal bool PreviewVisible {get{return panel!=null && !panel.IsDisposed && panel.Visible && panel.WindowState!=FormWindowState.Minimized;}}
+        internal void TasksUpdated(){if(panel!=null && !panel.IsDisposed)panel.UpdateTasks();}
+        internal void PeekTaskbar(){Bars.Peek();if(dock!=null)dock.LowerForTaskbar();}
         private Catalog catalog;
         private readonly NotifyIcon tray;
         private readonly Popup trayMenu = Ui.Menu();
@@ -51,11 +58,12 @@ namespace DeskHarbor {
         private readonly EventWaitHandle show, stop;
         private readonly RegisteredWaitHandle showRegistration, stopRegistration;
         private bool closing;
-        private bool menuChanged;
+        private bool menuChanged,desktopChanged;
         private Task<int> catalogSync;
 
         public Harbor(Store store, bool settings, List<string> errors) {
             Store = store;
+            Bars.OnResume=UpdateVisibility;
             dispatch = new Control(); var handle = dispatch.Handle;
             show = new EventWaitHandle(false,EventResetMode.AutoReset,Store.ShowEvent);
             stop = new EventWaitHandle(false,EventResetMode.AutoReset,Store.StopEvent);
@@ -75,6 +83,7 @@ namespace DeskHarbor {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplayChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += PreferencesChanged;
             Refresh(true);
+            if(!settings && errors.Count==0)Windows.BackgroundMemory(true);
             if (settings || errors.Count > 0) Post(delegate { if (settings) ShowSettings(); if (errors.Count > 0) Warn(errors); });
             Post(SyncCatalogAndRefresh);
         }
@@ -82,17 +91,20 @@ namespace DeskHarbor {
         private void DisplayChanged(object sender, EventArgs e) { Post(() => Refresh(true)); }
         private void PreferencesChanged(object sender,Microsoft.Win32.UserPreferenceChangedEventArgs e) {
             if(e.Category==Microsoft.Win32.UserPreferenceCategory.Desktop)DisplayChanged(sender,e);
+            else if(e.Category==Microsoft.Win32.UserPreferenceCategory.General && Store.Config.HideTaskbar)Post(Bars.Refresh);
         }
         private void Post(Action action) { try { if (!closing && !dispatch.IsDisposed) dispatch.BeginInvoke(action); } catch (InvalidOperationException) { } }
 
         public void ShowSettings() {
             if (closing) return;
             if (catalog != null && !catalog.IsDisposed && catalog.IsLauncher) catalog.Dismiss();
+            Windows.BackgroundMemory(false);
             if (panel == null || panel.IsDisposed) {
                 panel = new ControlPanel(this);
-                panel.Disposed += delegate(object sender,EventArgs e) { if (panel==sender) panel=null; };
+                panel.Disposed += delegate(object sender,EventArgs e) { if (panel==sender) {panel=null;ReleaseIdleCaches();} };
             }
             Windows.Present(panel);
+            if(dock!=null)dock.QueueTasks();
             if (Store.Config.ShowGuide) panel.ShowGuide();
         }
 
@@ -100,16 +112,12 @@ namespace DeskHarbor {
         public void ToggleLauncher(Rectangle icon) { PresentCatalog(icon); }
         private void CreateCatalog(Rectangle icon) {
             catalog = new Catalog(this,icon);
-            catalog.Disposed += delegate(object sender,EventArgs e) { if (catalog==sender) catalog=null; };
+            catalog.Disposed += delegate(object sender,EventArgs e) { if (catalog==sender) {catalog=null;ReleaseIdleCaches();} };
         }
-        internal void PrepareLauncher(Rectangle icon) {
-            if(closing || catalog!=null || !Store.Config.Enabled || !Store.Config.Catalog)return;
-            try {
-                CreateCatalog(icon);
-                catalog.Prepare();
-            } catch(Exception error) {
-                if(catalog!=null)catalog.Dispose();
-                System.Diagnostics.Debug.WriteLine(error);
+        private void ReleaseIdleCaches() {
+            if(!closing && panel==null && catalog==null) {
+                Windows.ReleaseIdleCaches();
+                Windows.BackgroundMemory(true);
             }
         }
         private void PresentCatalog(Rectangle icon) {
@@ -123,6 +131,7 @@ namespace DeskHarbor {
                 if (!catalog.IsLauncher && icon.IsEmpty) { Windows.Present(catalog); return; }
                 catalog.Close();
             }
+            Windows.BackgroundMemory(false);
             CreateCatalog(icon);
             Windows.Present(catalog);
         }
@@ -143,25 +152,25 @@ namespace DeskHarbor {
             var errors = new List<string>();
             if (key == "Enabled" || key == "Collect") errors = Store.ApplyAll(!Store.IsCollected);
             else if (key == "Catalog") Store.ApplyCatalogShortcuts(!Store.IsCatalogCollected,errors);
-            Refresh(key == "Enabled" || key == "Catalog" || key == "Collect" || key == "AnimateDock");
+            Refresh(key == "Enabled" || key == "Catalog" || key == "Collect" || key == "AnimateDock" || key=="QuickControls" || key=="ShowRunning" || key=="DragPins" || key=="HideTaskbar");
             if ((key == "Collect" || key == "OnlySelected") && catalog != null && !catalog.IsDisposed) catalog.RefreshContents();
             Warn(errors);
             if (key == "Enabled" || key == "Collect" || key == "Catalog" || key == "AutoHideDesktop") SyncCatalogAndRefresh();
         }
 
         private async void SyncCatalogAndRefresh() {
-            int count = await SyncCatalogShortcuts(false);
+            int count = await SyncCatalogShortcuts();
             if (count > 0 && !closing && catalog != null && !catalog.IsDisposed) catalog.RefreshContents();
         }
 
         private async void CatalogChanged(object sender,EventArgs e) {
             catalogDebounce.Stop();
-            bool scan = menuChanged; menuChanged = false;
+            bool scan=menuChanged,desktop=desktopChanged;menuChanged=desktopChanged=false;
+            if(scan)Windows.InvalidateAppLists();
             try {
                 if (catalogSync != null) await catalogSync;
                 if (closing || !Store.Config.Enabled || !Store.Config.Catalog) return;
-                if (Store.IsCatalogCollected && Store.Config.AutoHideDesktop) await SyncCatalogShortcuts(scan);
-                else if (scan) await Windows.GetAppsAsync(true,true);
+                if (desktop && Store.IsCatalogCollected && Store.Config.AutoHideDesktop) await SyncCatalogShortcuts();
                 if (!closing && catalog != null && !catalog.IsDisposed) catalog.RefreshContents(scan);
             } catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
         }
@@ -169,14 +178,14 @@ namespace DeskHarbor {
         private void ScheduleCatalogRefresh(bool scan) {
             Post(delegate {
                 if (catalogWatch == null) return;
-                menuChanged |= scan;
+                menuChanged |= scan;desktopChanged |= !scan;
                 catalogDebounce.Stop(); catalogDebounce.Start();
             });
         }
 
         private void RefreshCatalogWatch(bool enabled) {
             if (!enabled) {
-                catalogDebounce.Stop();
+                catalogDebounce.Stop();menuChanged=desktopChanged=false;
                 if (catalogWatch != null) catalogWatch.Dispose();
                 catalogWatch = null;
             } else if (catalogWatch == null) {
@@ -187,17 +196,15 @@ namespace DeskHarbor {
             }
         }
 
-        internal Task<int> SyncCatalogShortcuts(bool refresh) {
+        internal Task<int> SyncCatalogShortcuts() {
             if (closing || !Store.IsCatalogCollected || !Store.Config.AutoHideDesktop) return Task.FromResult(0);
-            if (catalogSync == null || catalogSync.IsCompleted) catalogSync = CollectCatalogShortcuts(refresh);
+            if (catalogSync == null || catalogSync.IsCompleted) catalogSync = CollectCatalogShortcuts();
             return catalogSync;
         }
 
-        private async Task<int> CollectCatalogShortcuts(bool refresh) {
+        private async Task<int> CollectCatalogShortcuts() {
             try {
-                if (refresh) await Windows.GetAppsAsync(true,true);
-                if (closing || !Store.IsCatalogCollected || !Store.Config.AutoHideDesktop) return 0;
-                var shortcuts = Store.Config.AutoHideDesktop ? await Library.ReadDesktopShortcutsAsync(Store.Desk,Store.CatalogAutoExclusions()) : new List<AppItem>();
+                var shortcuts = await Library.ReadDesktopShortcutsAsync(Store.Desk,Store.CatalogAutoExclusions());
                 var desktopItems = await Library.ReadDesktopItemsToHideAsync(Store.Desk,Store.Vault);
                 if (closing || !Store.IsCatalogCollected || !Store.Config.AutoHideDesktop) return 0;
                 var excluded = new HashSet<string>(Store.CatalogAutoExclusions(),StringComparer.OrdinalIgnoreCase);
@@ -268,6 +275,7 @@ namespace DeskHarbor {
         }
 
         public void SetDockLayout(int x, int y, int scale,bool vertical,bool align) {
+            scale=Math.Max(Settings.MinScale,Math.Min(Settings.MaxScale,scale));
             var c = Store.Config; bool previous=c.VerticalDock, oldAlign=c.AlignTaskbar; c.VerticalDock=vertical;
             int oldX=c.OffsetX,oldY=c.OffsetY,oldScale=c.DockScale;
             if (previous==vertical && oldX == x && oldY == y && oldScale == scale && align==oldAlign) return;
@@ -283,6 +291,12 @@ namespace DeskHarbor {
             c.HiddenApps = rules;
             try { Store.Save(); } catch { c.HiddenApps = old; throw; }
             Refresh(false);
+        }
+        internal void SetActions(Dictionary<string,int> actions,bool hideClock){
+            var c=Store.Config;var old=c.Actions;bool clock=c.HideClock;
+            c.Actions=actions;c.HideClock=hideClock;
+            try{Store.Save();}catch{c.Actions=old;c.HideClock=clock;throw;}
+            Refresh(true);
         }
 
         public void SetLibrary(CatalogSettings settings,IEnumerable<LibraryItem> keepVisible=null) {
@@ -329,10 +343,11 @@ namespace DeskHarbor {
         public void Reorder(Entry e,int step) {
             var entries = Store.Config.Entries;
             int old = entries.IndexOf(e), next = old+step;
-            if (next < 0 || next >= entries.Count) return;
+            if (old < 0 || next < 0 || next >= entries.Count || old==next) return;
             entries.RemoveAt(old); entries.Insert(next,e);
             try { Store.Save(); } catch { entries.RemoveAt(next); entries.Insert(old,e); throw; }
-            Refresh(true);
+            if(dock!=null)dock.Build();
+            DesktopUpdated();
         }
         public void Remove(Entry e) { try { Store.Remove(e); } finally { RefreshPins(); } }
 
@@ -342,13 +357,18 @@ namespace DeskHarbor {
             trayToggle.Text = c.Enabled ? "一键停用美化" : "重新启用美化";
             RefreshCatalogWatch(c.Enabled && c.Catalog);
             if ((!c.Enabled || !c.Catalog) && catalog != null && !catalog.IsDisposed) catalog.Close();
-            bool useDock = c.Enabled && c.Dock && (c.Catalog || c.Entries.Count > 0);
+            bool useDock = c.Enabled && c.Dock && (c.Catalog || c.Entries.Count > 0 || c.QuickControls || c.ShowRunning || c.HasDockActions);
+            try {Bars.Set(useDock && c.HideTaskbar && (c.Catalog || c.QuickControls || c.Entries.Count>0 || c.HasDockActions));}
+            catch(Exception ex){Warn(new List<string>{ex.Message});}
             if (useDock && dock == null) { dock = new Dock(this); rebuild = true; }
-            if (useDock && rebuild) dock.Build();
+            if (useDock && rebuild) {dock.Build();dock.WatchApps();}
             if (!useDock && dock != null) { dock.Dispose(); dock = null; }
             ApplyGlass(c.Glass,c.GlassStrength);
-            if (useDock && (c.HideForMaximized || dock.OnTaskbar || c.HideForSelected && c.HiddenApps.Count > 0)) {
-                if (watch == null) watch = new Windows.ForegroundWatch(ForegroundChanged,LayoutChanged);
+            if (useDock && (c.ShowRunning || c.HideForMaximized || dock.OnTaskbar || c.HideForSelected && c.HiddenApps.Count > 0)) {
+                if (watch == null || watch.TracksLayout!=c.HideForMaximized) {
+                    if(watch!=null)watch.Dispose();
+                    watch = new Windows.ForegroundWatch(ForegroundChanged,c.HideForMaximized?(Action<IntPtr,bool>)LayoutChanged:null);
+                }
             } else if (watch != null) { watch.Dispose(); watch = null; settle.Stop(); }
             UpdateVisibility();
             if (panel != null && !panel.IsDisposed) panel.UpdateView();
@@ -357,11 +377,13 @@ namespace DeskHarbor {
         private void LayoutChanged(IntPtr window,bool restoring) {
             if(closing || dock==null || !Store.Config.HideForMaximized)return;
             // Hide on the triggering event. Only the all-window recheck waits for the transition.
-            if(dock.Visible && Windows.ExpandingOnPrimary(window,restoring))dock.HideForWindow();
+            if(watch==null || !dock.Visible && watch.Covering!=IntPtr.Zero && window!=watch.Covering)return;
+            if(dock.Visible && Windows.ExpandingOnPrimary(window,restoring)){watch.Covering=window;dock.HideForWindow();}
             if(!settle.Enabled)settle.Start();
         }
         private void ForegroundChanged() {
             if (dock == null || closing) return;
+            dock.QueueTasks();
             settle.Stop();
             bool? hide = ShouldHideDock();
             if (hide == true) { if (dock.Visible) dock.HideForWindow(); }
@@ -370,7 +392,7 @@ namespace DeskHarbor {
 
         private bool? ShouldHideDock() {
             var c = Store.Config;
-            if(c.HideForMaximized && Windows.HasMaximizedWindow(Screen.PrimaryScreen))return true;
+            if(c.HideForMaximized && watch!=null && Windows.HasMaximizedWindow(Screen.PrimaryScreen,ref watch.Covering))return true;
             return c.HideForSelected && c.HiddenApps.Count > 0 ? Windows.ForegroundMatches(c.HiddenApps) : false;
         }
         private void UpdateVisibility() {
@@ -405,6 +427,7 @@ namespace DeskHarbor {
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 closing = true;
+                Bars.Dispose();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;
                 Microsoft.Win32.SystemEvents.UserPreferenceChanged -= PreferencesChanged;
                 settle.Stop(); settle.Dispose(); if (watch != null) watch.Dispose();

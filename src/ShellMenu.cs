@@ -41,7 +41,7 @@ namespace DeskHarbor {
             }
             base.WndProc(ref m);
         }
-        internal const int Move = 0x7001, Open = 0x7002, Invoked = 0x7003, Delete=0x7004, Return=0x7005, Unlink=0x7006;
+        internal const int Move = 0x7001, Open = 0x7002, Invoked = 0x7003, Delete=0x7004, Return=0x7005, Unlink=0x7006, Rename=0x7007;
         private static void ProtectCollectedItem(IntPtr popup,IContextMenu context,bool managed) {
             // The shell knows only the vault path, not the original desktop location.
             var name=new StringBuilder(128);
@@ -51,8 +51,8 @@ namespace DeskHarbor {
                 name.Clear();
                 if (context.GetCommandString(new UIntPtr((uint)(id-1)),4,IntPtr.Zero,name,128)!=0) continue;
                 switch (name.ToString().ToLowerInvariant()) {
-                    case "cut": case "rename": if(managed)RemoveMenu(popup,(uint)i,0x400); break;
-                    case "delete": RemoveMenu(popup,(uint)i,0x400);break;
+                    case "cut": if(managed)RemoveMenu(popup,(uint)i,0x400); break;
+                    case "rename": case "delete": RemoveMenu(popup,(uint)i,0x400);break;
                 }
             }
         }
@@ -74,6 +74,7 @@ namespace DeskHarbor {
                         ProtectCollectedItem(popup,context,item.CanRestore || item.App!=null);
                     } catch (COMException) { AppendMenu(popup,0,new IntPtr(Open),"打开"); }
                     AppendMenu(popup,0x800,IntPtr.Zero,null);
+                    AppendMenu(popup,0,new IntPtr(Rename),"重命名…\tF2");
                     AppendMenu(popup,0,new IntPtr(Return),"移到桌面并移出收纳盒");
                     if(deletePath!=null)AppendMenu(popup,0,new IntPtr(Delete),"删除到回收站…");
                     else if(canUnlink)AppendMenu(popup,0,new IntPtr(Unlink),"从收纳盒移除（保留原件）");

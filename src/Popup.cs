@@ -9,7 +9,7 @@ namespace DeskHarbor {
     internal sealed class Popup : ContextMenuStrip {
         private static readonly Font Glyphs=new Font("Segoe MDL2 Assets",12f);
         private static readonly Font Caption=new Font("Microsoft YaHei UI",9.75f);
-        private static readonly Color Red=Color.FromArgb(178,47,65);
+        private static readonly Color Red=Color.FromArgb(191,35,56);
         private static readonly Color Quiet=Color.FromArgb(133,148,171);
         private readonly int pad;
         private static int Px(int value) {return (int)Math.Round(value*Ui.Body.Height/16.0);}
@@ -53,24 +53,19 @@ namespace DeskHarbor {
         }
         internal void OpenAt(Control source) {
             MeasureMenu();var button=source.RectangleToScreen(source.ClientRectangle);
-            var location=Origin(button,Screen.FromRectangle(button).WorkingArea,Size,Px(6));
+            var location=Origin(button,Windows.LiveArea(Screen.FromRectangle(button)),Size,Px(6));
             Show(source,source.PointToClient(location),ToolStripDropDownDirection.BelowRight);
         }
         private sealed class Background : ToolStripRenderer {
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
                 var b=e.ToolStrip.ClientRectangle;if(b.Width<2 || b.Height<2)return;
                 if(SystemInformation.HighContrast){e.Graphics.Clear(SystemColors.Menu);return;}
-                var top=Ui.GlassStrength>0?Color.FromArgb(247,251,255):Ui.Surface;
-                var end=Ui.GlassStrength>0?Color.FromArgb(255-Ui.GlassStrength/6,255-Ui.GlassStrength/10,255):Ui.Surface;
-                using(var brush=new LinearGradientBrush(b,top,end,72f)) {
-                    brush.InterpolationColors=new ColorBlend {Positions=new[]{0f,.47f,1f},Colors=new[]{top,Ui.Surface,end}};
-                    e.Graphics.FillRectangle(brush,b);
-                }
+                Material.Frost(e.Graphics,b,Ui.GlassStrength,false);
             }
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
                 var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
                 var b=e.ToolStrip.ClientRectangle;b.Width--;b.Height--;
-                using(var path=Ui.Round(b,Px(16)))using(var rim=new Pen(SystemInformation.HighContrast?SystemColors.MenuText:Color.FromArgb(198,214,235),1.4f))g.DrawPath(rim,path);
+                using(var path=Ui.Round(b,Px(16)))using(var rim=new Pen(SystemInformation.HighContrast?SystemColors.MenuText:Ui.Line,1.4f))g.DrawPath(rim,path);
             }
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
                 using(var line=new Pen(SystemInformation.HighContrast?SystemColors.MenuText:Ui.Line))e.Graphics.DrawLine(line,Px(11),e.Item.Height/2,e.Item.Width-Px(11),e.Item.Height/2);
@@ -90,11 +85,11 @@ namespace DeskHarbor {
                 var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
                 bool high=SystemInformation.HighContrast,active=Enabled && (Selected || Pressed);
                 Color ink=!Enabled?Quiet:danger?Red:active?Ui.Accent:Ui.Ink;
-                Color accent=!Enabled?Quiet:danger?Red:Ui.Blue;
+                Color accent=!Enabled?Quiet:danger?Red:Ui.Accent;
                 Color detail=Enabled?Ui.Muted:Quiet;
                 if(high)ink=accent=detail=Enabled?(active?SystemColors.HighlightText:SystemColors.MenuText):SystemColors.GrayText;
                 if(active || Checked) {
-                    Color tint=high?(active?SystemColors.Highlight:SystemColors.Menu):danger?Color.FromArgb(255,236,238):active?Color.FromArgb(218,234,255):Color.FromArgb(234,243,255);
+                    Color tint=high?(active?SystemColors.Highlight:SystemColors.Menu):danger?Color.FromArgb(255,233,236):active?Color.FromArgb(215,233,255):Color.FromArgb(227,238,254);
                     using(var fill=new SolidBrush(tint))using(var path=Ui.Round(new Rectangle(Px(6),1,Width-Px(12),Height-2),Px(10)))g.FillPath(fill,path);
                 }
                 int size=Px(32),x=Px(57),right=Px(40);

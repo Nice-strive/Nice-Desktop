@@ -133,9 +133,10 @@ namespace DeskHarbor {
                 Store.Within(store.Vault,e.Held) && File.Exists(e.Held) && LinkMatches(e.Held,exe));
         }
 
-        private static void Link(string desired, string exe) {
+        internal static void Link(string desired, string exe) {
+            Directory.CreateDirectory(Path.GetDirectoryName(desired));
             string path = desired;
-            for (int i = 1; File.Exists(path) && !LinkMatches(path,exe); ++i)
+            for (int i = 1; Directory.Exists(path) || (File.Exists(path) && !LinkMatches(path,exe)); ++i)
                 path = Path.Combine(Path.GetDirectoryName(desired),Path.GetFileNameWithoutExtension(desired)+" ("+i+").lnk");
             object shell = null, shortcut = null;
             try {
@@ -187,6 +188,7 @@ namespace DeskHarbor {
 
         private static void RemoveLinks(string desired,string exe) {
             string dir = Path.GetDirectoryName(desired), prefix = Path.GetFileNameWithoutExtension(desired);
+            if(!Directory.Exists(dir))return;
             foreach (string lnk in Directory.GetFiles(dir,prefix+"*.lnk")) if (LinkMatches(lnk,exe)) File.Delete(lnk);
         }
 

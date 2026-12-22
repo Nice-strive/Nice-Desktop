@@ -40,9 +40,19 @@ namespace DeskHarbor {
         public const int MinScale = 70, MaxScale = 160;
         [DataMember] public int DockScale = 100;
         [DataMember] public bool AnimateDock = true;
+        [DataMember] public bool DragPins = true, ShowRunning = true, QuickControls = true;
+        [DataMember] public bool HideTaskbar=false;
+        [DataMember] public bool HideClock;
+        [DataMember] private int statusLayoutVersion=1;
+        [DataMember] public Dictionary<string,int> Actions=new Dictionary<string,int>();
+        internal int Placement(SystemAction action){int place;return Actions.TryGetValue(action.Id,out place) && place>=0 && place<=2?(action.Id=="input" && place==2?1:place):action.StatusEntry?2:1;}
+        internal SystemAction[] DockActions {get{return SystemAction.All.Where(a=>!a.StatusEntry && Placement(a)==2).ToArray();}}
+        internal SystemAction[] StatusActions {get{return SystemAction.All.Where(a=>a.StatusEntry && Placement(a)==2).OrderBy(a=>a.StatusOrder).ToArray();}}
+        internal bool HasDockActions {get{return DockActions.Length!=0 || StatusActions.Length!=0;}}
         public const int DefaultZoom = 35, MaxZoom = 50;
         [DataMember] public int HoverZoom = DefaultZoom;
-        [DataMember] public bool AutoHideDesktop;
+        // Only a saved opt-in may enable automatic hiding, including after an upgrade.
+        [DataMember] public bool AutoHideDesktop = false;
         // Defaults for a new profile only. Existing profiles deserialize these as false.
         [DataMember] public bool OnlySelected = true, ShowGuide = true;
         [DataMember] public bool Glass = true;
@@ -54,12 +64,17 @@ namespace DeskHarbor {
         [DataMember] public List<HideApp> HiddenApps = new List<HideApp>();
         [DataMember] public CatalogSettings Library = new CatalogSettings();
 
-        [OnDeserializing] private void ReadDefaults(StreamingContext context) { HideForMaximized = HideForSelected = AnimateDock = AutoHideDesktop = Glass = true; DockScale = 100; GlassStrength = 60; HoverZoom = DefaultZoom; }
+        [OnDeserializing] private void ReadDefaults(StreamingContext context) { DragPins = ShowRunning = QuickControls = true; HideForMaximized = HideForSelected = AnimateDock = Glass = true; DockScale = 100; GlassStrength = 60; HoverZoom = DefaultZoom; }
         [OnDeserialized] private void EnsureLists(StreamingContext context) {
             DockScale = Math.Max(MinScale,Math.Min(MaxScale,DockScale));
             HoverZoom = Math.Max(0,Math.Min(MaxZoom,HoverZoom));
             GlassStrength = Math.Max(0,Math.Min(100,GlassStrength));
             if (HiddenApps == null) HiddenApps = new List<HideApp>();
+            if (Actions == null) Actions=new Dictionary<string,int>();
+            if(statusLayoutVersion==0){
+                foreach(var action in SystemAction.All.Where(a=>a.StatusEntry))if(Placement(action)==1)Actions.Remove(action.Id);
+                statusLayoutVersion=1;
+            }
             if (Library == null) Library = new CatalogSettings();
             if (CatalogShortcuts == null) CatalogShortcuts = new List<Entry>();
             if (CatalogDesktopExceptions == null) CatalogDesktopExceptions = new List<string>();

@@ -19,7 +19,7 @@ namespace DeskHarbor {
         // Only category changes get a stagger. Search and scrolling always paint at rest.
         internal void RevealGroup() {
             if(!Visible || Count==0 || !Motion.Allowed)return;
-            arrival.Snap(0);arrival.To(1,184);
+            arrival.Snap(0);arrival.To(1,235);
         }
         private bool sizing;
         private IconItem[] rows=new IconItem[0];
@@ -79,18 +79,17 @@ namespace DeskHarbor {
         private int End {get{return Math.Min(Count,((offset+Height+cellHeight-1)/cellHeight)*columns);}}
         protected override void OnSizeChanged(EventArgs e) {base.OnSizeChanged(e);if(cellWidth>0 && !closed) { LayoutGrid();UpdateGlass(); }}
         protected override void OnLocationChanged(EventArgs e){base.OnLocationChanged(e);UpdateGlass();}
-        private Rectangle materialArea;
         private IntPtr materialOwner;
         private bool translucent;
+        internal bool Native {get{return translucent;}}
         internal void UpdateGlass() {
             if(closed || !IsHandleCreated || !Visible || Width<2 || Height<2)return;
             var form=FindForm();
             if(!(form is Catalog) || !form.IsHandleCreated || form.Disposing)return;
-            var area=form.RectangleToClient(RectangleToScreen(ClientRectangle));
             bool enable=Ui.GlassStrength>0 && !SystemInformation.HighContrast;
-            if(enable==translucent && (!enable || (area==materialArea && form.Handle==materialOwner)))return;
-            materialArea=area;materialOwner=form.Handle;
-            translucent=Ui.GridMaterial(form,area,enable);
+            if(enable==translucent && (!enable || form.Handle==materialOwner))return;
+            materialOwner=form.Handle;
+            translucent=Material.Apply(form,enable);
         }
         private void LayoutGrid() {
             sizing=true;
@@ -266,13 +265,8 @@ namespace DeskHarbor {
             PaintTint(e.Graphics,e.ClipRectangle,translucent && !printing);
         }
         private void PaintTint(Graphics g,Rectangle bounds,bool useAlpha) {
-            var mode=g.CompositingMode;
-            g.CompositingMode=CompositingMode.SourceCopy;
-            int alpha=useAlpha ? 255-Ui.GlassStrength*42/100 : 255;
-            int shade=Ui.GlassStrength*15/100;
-            using(var tint=new LinearGradientBrush(ClientRectangle,Color.FromArgb(alpha+(255-alpha)/2,Color.White),Color.FromArgb(alpha,255-shade,255-shade*2/3,255),82f))
-                g.FillRectangle(tint,bounds);
-            g.CompositingMode=mode;
+            if(FindForm() is Catalog)Material.Chrome(this,g,!useAlpha);
+            else Material.Frost(g,ClientRectangle,Ui.GlassStrength,false);
         }
         protected override void OnPaint(PaintEventArgs e) {
             if(closed || cellHeight==0)return;
@@ -298,21 +292,22 @@ namespace DeskHarbor {
                 if(chosen) {
                     var card=Rectangle.Inflate(r,-3,-3);
                     if(card.Width>20)using(var shape=Ui.Round(card,14))
-                    using(var brush=new SolidBrush(SystemInformation.HighContrast?SystemColors.Highlight:Color.FromArgb(205,227,254))) g.FillPath(brush,shape);
+                    using(var brush=new SolidBrush(SystemInformation.HighContrast?SystemColors.Highlight:Color.FromArgb(190,220,255))) g.FillPath(brush,shape);
                 }
                 var item=rows[i];Bitmap image;
                 int x=r.X+(r.Width-side)/2,y=r.Top+side/8;
                 int row=(i-Start)/columns;
                 int shift=0;
                 if(arrival.Value<1 && row<3) {
-                    double delay=row*.12+(i%columns)*.018;
-                    shift=(int)Math.Round(side*.14*Math.Min(1,(1-arrival.Value)/Math.Max(.45,1-delay)));
+                    double delay=row*.15+Math.Abs(i%columns-(columns-1)*.5)*.032;
+                    shift=(int)Math.Round(side*.18*Math.Min(1,(1-arrival.Value)/Math.Max(.38,1-delay)));
                 }
+                x+=(int)Math.Round(shift*((columns-1)*.5-i%columns)*.16);
                 int iconY=y+shift-(i==hot?(int)Math.Round(lift.Value*side/13):0);
                 if(cache.TryGetValue(item.Key,out image) && image!=null) g.DrawImageUnscaled(image,x,iconY);
                 else if(item.Folder)g.FillRectangle(Brushes.Gold,x+3,iconY+8,side-6,side-16);
                 else g.DrawIcon(SystemIcons.Application,new Rectangle(x,iconY,side,side));
-                var label=new Rectangle(r.Left+3,y+side+2+Math.Min(shift,3),Math.Max(1,r.Width-6),labelHeight);
+                var label=new Rectangle(r.Left+3,y+side+2+shift,Math.Max(1,r.Width-6),labelHeight);
                 g.DrawString(item.Name,Font,chosen && SystemInformation.HighContrast?SystemBrushes.HighlightText:ink,label,format);
                 if(i==current && Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(r,-3,-3));
             }
@@ -333,7 +328,7 @@ namespace DeskHarbor {
         internal bool HasIcon(int i){Bitmap b;return cache.TryGetValue(rows[i].Key,out b)&&b!=null;}
         internal int CachedCount {get{return cache.Count;}}
         internal void PaintPreview(Graphics g) {
-            using(var path=Ui.Round(ClientRectangle,18))g.SetClip(path);
+            g.SetClip(ClientRectangle);
             PaintTint(g,ClientRectangle,false);
             using(var paint=new PaintEventArgs(g,ClientRectangle))OnPaint(paint);
         }
@@ -342,10 +337,22 @@ namespace DeskHarbor {
             foreach(var b in cache.Values)DisposeImage(b);cache.Clear();order.Clear();first=last=-1;
         }
         private static void DisposeImage(Bitmap image){if(image!=null)image.Dispose();}
+        protected override void OnHandleCreated(EventArgs e){
+            base.OnHandleCreated(e);
+            lock(gate)if(!closed && completed.Count!=0)ScheduleApply();
+        }
         protected override void OnVisibleChanged(EventArgs e){
             base.OnVisibleChanged(e);if(closed || cellHeight==0)return;
             if(Visible) { UpdateGlass();RequestVisible(); }
-            else {first=last=-1;SetHot(-1);arrival.Snap(1);lock(gate) pending.Clear();}
+            else {
+                first=last=-1;SetHot(-1);arrival.Snap(1);queue.Stop();
+                lock(gate) {
+                    ++generation;pending.Clear();
+                    while(completed.Count>0)DisposeImage(completed.Dequeue().Image);
+                }
+                // Keep only the visible page for a quick reopen. Do not wait for shell I/O.
+                TrimCache(wanted.Count);
+            }
         }
         private void RequestVisible(){
             if(closed || !Visible || Height==0)return;
@@ -364,35 +371,47 @@ namespace DeskHarbor {
         }
         private void StartWorker(){
             if(pending.Count==0 || closed)return;
-            queue.Start();if(running || completed.Count>=16)return;
+            if(running)return;
             running=true;Windows.StartShellWorker(ReadIcons);
         }
         private void ReadIcons(){
             while(true){
                 Work w;
-                lock(gate){if(closed||pending.Count==0||completed.Count>=16){running=false;return;}active=w=pending.Dequeue();}
+                // Only visible cells are queued. Reuse one STA until the page is complete.
+                lock(gate){if(closed||pending.Count==0){running=false;return;}active=w=pending.Dequeue();}
                 try {using(var source=extract(w.Item))if(source!=null){
                     var b=new Bitmap(side,side,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);w.Image=b;
                     using(var g=Graphics.FromImage(b)){g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.DrawImage(source,0,0,side,side);}
-                    Ui.ImproveContrast(b);
+                    Ui.ImproveContrast(b,false);
                 }}catch{DisposeImage(w.Image);w.Image=null;}
-                lock(gate){active=null;if(closed || w.Generation!=generation)DisposeImage(w.Image);else completed.Enqueue(w);}
+                lock(gate){
+                    active=null;
+                    if(closed || w.Generation!=generation)DisposeImage(w.Image);
+                    else {
+                        bool notify=completed.Count==0;
+                        completed.Enqueue(w);
+                        if(notify)try{BeginInvoke((Action)ScheduleApply);}catch(InvalidOperationException){}
+                    }
+                }
             }
         }
+        private void ScheduleApply(){if(!closed && Visible && !queue.Enabled)queue.Start();}
         private void ApplyIcons(object sender,EventArgs e){
+            queue.Stop();
             bool changed=false;
             lock(gate){
                 while(completed.Count>0){var w=completed.Dequeue();string key=w.Item.Key;
                     if(cache.ContainsKey(key)){DisposeImage(w.Image);continue;}
                     cache.Add(key,w.Image);order.Enqueue(key);changed|=wanted.Contains(key);
                 }
-                StartWorker();if(!running)queue.Stop();
             }
-            int limit=Math.Max(80,wanted.Count+24);
+            TrimCache(wanted.Count+12);
+            if(changed && Visible)Invalidate();
+        }
+        private void TrimCache(int limit){
             while(order.Count>limit){string key=order.Dequeue();if(wanted.Contains(key)){order.Enqueue(key);continue;}
                 DisposeImage(cache[key]);cache.Remove(key);
             }
-            if(changed && Visible)Invalidate();
         }
         protected override void Dispose(bool disposing){
             if(disposing&&!closed){CancelDrag();lock(gate)closed=true;queue.Dispose();tips.Dispose();ResetIcons();}

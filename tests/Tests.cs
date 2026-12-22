@@ -28,6 +28,11 @@ namespace DeskHarbor {
                 Verify(s.ApplyAll(false).Count == 0,"collect");
                 Verify(!Directory.Exists(folder) && !File.Exists(lnk) && File.Exists(program),"only folder and shortcut moved");
                 Verify(File.ReadAllText(Path.Combine(f.Held,"keep.txt")) == "original content" && File.ReadAllText(link.Held) == "shortcut bytes","bytes preserved");
+                string hidden=Path.Combine(f.Held,"hidden.txt");File.WriteAllText(hidden,"not visible");File.SetAttributes(hidden,FileAttributes.Hidden);
+                Verify(FolderFan.Peek(Store.LaunchPath(f)).SequenceEqual(new[]{Path.Combine(f.Held,"keep.txt")}),"fan uses collected directory and excludes hidden entries");
+                for(int i=0;i<8;i++)File.WriteAllText(Path.Combine(f.Held,i+".txt"),"visible");
+                Verify(FolderFan.Peek(Store.LaunchPath(f)).Length==5 && Directory.GetFiles(f.Held).Length==10,"folder fan bounded and read-only");
+                Console.WriteLine("PASS  folder fan in a collected directory, hidden entries, five-item limit");
                 s = new Store(data,desk);
                 Verify(s.ApplyAll(false).Count == 0 && !File.Exists(lnk),"reopening preserves collection");
                 s.Config.Dock = false; s.Save();
@@ -65,11 +70,16 @@ namespace DeskHarbor {
                 oldState = oldState.Replace("<DockScale>100</DockScale>","").Replace("<AnimateDock>true</AnimateDock>","");
                 oldState = oldState.Replace("<Glass>true</Glass>","").Replace("<GlassStrength>60</GlassStrength>","").Replace("<AutoHideDesktop>true</AutoHideDesktop>","");
                 oldState = oldState.Replace("<HoverZoom>35</HoverZoom>","");
+                foreach(var key in new[]{"DragPins","ShowRunning","QuickControls"})oldState=oldState.Replace("<"+key+">true</"+key+">","");
                 oldState = oldState.Replace("<OnlySelected>false</OnlySelected>","").Replace("<ShowGuide>true</ShowGuide>","");
                 File.WriteAllText(state,oldState);
                 s = new Store(data,desk);
                 Verify(s.Config.DockScale == 100 && s.Config.AnimateDock,"legacy settings preserve original size");
-                Verify(s.Config.Glass && s.Config.GlassStrength == 60 && s.Config.AutoHideDesktop,"legacy desktop behavior and glass default");
+                Verify(s.Config.DragPins && s.Config.ShowRunning && s.Config.QuickControls,"upgraded profile supports new controls");
+                s.Config.DragPins=false;s.Config.ShowRunning=false;s.Config.QuickControls=false;s.Save();
+                var disabled=new Store(data,desk).Config;
+                Verify(!disabled.DragPins && !disabled.ShowRunning && !disabled.QuickControls,"disabled controls stay disabled on restart");
+                Verify(s.Config.Glass && s.Config.GlassStrength == 60 && !s.Config.AutoHideDesktop,"missing auto-hide preference never opts in");
                 Verify(!s.Config.OnlySelected && !s.Config.ShowGuide,"upgrades keep the full list and skip first-run prompts");
                 Verify(s.Config.HoverZoom == 35 && Dock.HoverSize(50,1,s.Config.HoverZoom) > Dock.HoverSize(50,0,0),"old settings acquire visible hover magnification");
                 s.Config.HoverZoom = 0;
@@ -106,8 +116,13 @@ namespace DeskHarbor {
                 Verify(Dock.Position(monitor,bar,0,0) == new Point(-1026,1005),"unchanged default position");
                 Verify(Dock.Position(monitor,bar,125,-160) == new Point(-901,845),"horizontal and vertical offsets are independent");
                 Verify(Dock.Position(monitor,bar,Int32.MaxValue,Int32.MinValue) == new Point(-132,40),"position clamps to working area");
-                var fresh=new Settings();
+                var fresh=new Settings{QuickControls=false};
+                foreach(var a in fresh.StatusActions)fresh.Actions[a.Id]=0;
                 var screen=new Rectangle(0,0,1920,1080);var work=new Rectangle(0,0,1920,1032);
+                var bottom=new Rectangle(0,1032,1920,48);
+                Verify(Windows.ReservedHeight(screen,work,bottom)==48 && Windows.ReservedHeight(screen,screen,bottom)==0,"borrow only the reserved taskbar band");
+                Verify(Windows.ReservedHeight(screen,new Rectangle(0,0,1920,990),bottom)==0 && Windows.ReservedHeight(screen,work,new Rectangle(0,0,48,1080))==0,"leave other appbars alone");
+                Verify(Windows.ReservedHeight(new Rectangle(-1920,-1080,1920,1080),new Rectangle(-1920,-1050,1920,1002),new Rectangle(-1920,-48,1920,48))==48,"negative monitor and independent top reservation");
                 int defaultBand=Dock.TaskbarHeight(screen,work,fresh.VerticalDock,fresh.AlignTaskbar);
                 var initial=Dock.Position(work,bar,fresh.OffsetX,fresh.OffsetY,fresh.VerticalDock,defaultBand);
                 Verify(initial.X*2+bar.Width==screen.Width && initial.Y+bar.Height==work.Bottom-9,"default floats centered above taskbar");
@@ -125,7 +140,15 @@ namespace DeskHarbor {
                 Verify(new Store(data,desk).Config.AlignTaskbar,"manual taskbar alignment persists");
                 s.Config.AlignTaskbar=false;s.Config.DockY=0;s.Save();
                 Verify(!new Store(data,desk).Config.AlignTaskbar,"explicit floating layout persists at zero offset");
+                s.Config.DockScale=320;s.Save();
+                Verify(new Store(data,desk).Config.DockScale==160 && new Settings().DockScale==100,"old 320% settings clamp to 160% without altering the default");
+                foreach(bool vertical in new[]{false,true})foreach(int length in new[]{600,740,1080,1920}) {
+                    var full=new Dock.LayoutInfo(many,Settings.MaxScale,length,new Size(114,100),0,vertical);
+                    Verify((vertical?full.Size.Height:full.Size.Width)<=length && full.PageSize>=1 && full.Pages*full.PageSize>=many.Entries.Count &&
+                        Dock.HoverSize(full.Side,1.06f,Settings.MaxZoom)<=full.Step,"all pins reachable at maximum scale without spring overlap");
+                }
                 Console.WriteLine("PASS  settings migration, position persistence, screen bounds and selected-app matching");
+                CheckDroplets();
 
                 var apps = Windows.GetApps();
                 Verify(apps.Count > 0 && apps.All(a => !String.IsNullOrWhiteSpace(a.Name) && !String.IsNullOrWhiteSpace(a.Target)),"Windows application catalog");
@@ -151,11 +174,14 @@ namespace DeskHarbor {
                 CheckImports(root);
                 CheckCatalogWatch(root);
                 CheckSearchDuringSlowIcon();
+                CheckHiddenIcons();
                 CheckGridSelection();
                 CheckDesktopActions(root);
+                CheckRenameAndActions(root);
                 CheckDragInput();
                 CheckInteraction();
                 CheckPopupGeometry();
+                CheckFrost();
             } finally { Directory.Delete(root,true); }
         }
 
@@ -186,7 +212,104 @@ namespace DeskHarbor {
             Verify(Motion.Reveal(position,false,1)==1 && Motion.Reveal(position,true,1)==0,"reversal settles");
             Console.WriteLine("PASS  slider drag/release, reduced motion and 20 interrupted launcher transitions");
         }
+        private static void CheckDroplets() {
+            var settings=new Settings();settings.Entries.AddRange(Enumerable.Range(0,7).Select(i=>new Entry()));
+            foreach(bool vertical in new[]{false,true})foreach(int dpi in new[]{100,125,150,200})foreach(int scale in new[]{70,108,160}) {
+                var layout=new Dock.LayoutInfo(settings,scale,800,new Size(57*dpi/100,50*dpi/100),0,vertical,18);
+                Verify(layout.Pages*layout.PageSize>=25 && (vertical?layout.Size.Height:layout.Size.Width)<=800,"temporary tasks and both fixed endpoints fit");
+                int w=layout.Step,h=vertical?layout.Size.Width:layout.Size.Height;
+                var area=vertical?new Rectangle(0,0,h,w):new Rectangle(0,0,w,h);
+                foreach(int dir in new[]{-1,1}) {
+                    var spring=new HoverSpring();
+                    foreach(int aim in new[]{1,0}) {
+                        spring.Aim(aim);
+                        for(int ms=0;ms<=240;ms+=4){
+                            spring.Sample(ms);
+                            var icon=spring.IconBounds(area.Width/2,area.Height/2,layout.Side,50,vertical,dir,h);
+                            Verify(area.Contains(icon),"droplet stays inside its own cell at "+dpi+" DPI scale "+scale+" ms "+ms+" "+area+" "+icon);
+                        }
+                    }
+                    Verify(!spring.Active && spring.Drop==0,"no idle deformation or ticks");
+                }
+            }
+            Console.WriteLine("PASS  liquid icon boundaries, idle return and overflow with temporary apps at four DPI scales");
+        }
+        private static void CheckFrost() {
+            using(var nav=new Sidebar(1){Size=new Size(218,610),SelectedIndex=0})
+            using(var snapshot=new Bitmap(nav.Width,nav.Height)) {
+                bool enabled=Motion.Enabled;Motion.Enabled=false;
+                try {
+                    for(int n=0;n<15;n++) {
+                        int row=n%5;
+                        nav.SelectedIndex=row;
+                        SendMessage(nav.Handle,0x200,0,42+((120+49*row)<<16));
+                        nav.DrawToBitmap(snapshot,nav.ClientRectangle);
+                        for(int r=0;r<5;r++) {
+                            int ink=0;
+                            for(int x=25;x<55;x++)for(int y=109+49*r;y<134+49*r;y++){
+                                var brightness=snapshot.GetPixel(x,y).GetBrightness();
+                                if(r==row?brightness>.8:brightness<.45)ink++;
+                            }
+                            Verify(ink>5,"all sidebar glyphs stay visible during repeated hover crossings");
+                        }
+                    }
+                } finally {Motion.Enabled=enabled;}
+            }
+            var spring=new HoverSpring();spring.Aim(1);spring.Sample(102);
+            Verify(spring.Value>1 && spring.Value<1.06,"hover settles with bounded overshoot");
+            float size=spring.Value;spring.Aim(0);spring.Sample(0);
+            Verify(spring.Value==size && !spring.Sample(201) && spring.Value==0,"leaving mid-bounce returns to rest without a jump");
+            Console.WriteLine("PASS  five stable sidebar glyphs across 15 hover changes and interruptible hover spring");
+            foreach(bool dock in new[]{false,true}) foreach(var color in new[]{Color.White,Color.Black}) {
+                using(var glyph=new Bitmap(48,48,System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
+                    using(var g=Graphics.FromImage(glyph))using(var fill=new SolidBrush(color))g.FillEllipse(fill,9,9,30,30);
+                    Ui.ImproveContrast(glyph,dock);
+                    Verify(glyph.GetPixel(24,24).ToArgb()==color.ToArgb() && glyph.GetPixel(6,6).A==0,"no recoloring or square tile");
+                    if(dock || color==Color.White) {
+                        var edge=glyph.GetPixel(8,24);
+                        Verify(edge.A>95 && Math.Abs(edge.GetBrightness()-color.GetBrightness())>.75,"contrasting silhouette");
+                    }
+                }
+            }
+            using(var strip=new CategoryStrip(i=>false)) {
+                var groups=Enumerable.Range(0,17).Select(i=>new LibraryCategory{Name="自定义分类 "+i}).ToArray();
+                strip.Size=new Size(420,42);strip.Bind(groups,groups.Last());
+                foreach(int i in new[]{0,8,16,2,1}) {
+                    strip.SelectedIndex=i;strip.Width=i%2==0?390:880;
+                    var selected=strip.Controls.OfType<RadioButton>().Single(t=>t.Checked);
+                    Verify(selected.Visible && strip.ClientRectangle.Contains(selected.Bounds) && selected.Text==groups[i].Name &&
+                        strip.IndexFromPoint(new Point(selected.Left+10,selected.Top+10))==i,"selected category remains a visible drop target");
+                }
+            }
+            Console.WriteLine("PASS  light/dark glyph contrast, category overflow, resizing and drag targets");
+        }
         private static void CheckPopupGeometry() {
+            using(var source=new Bitmap(212,148))using(var dest=new Bitmap(212,148)) {
+                using(var g=Graphics.FromImage(source)){g.Clear(Color.SeaGreen);g.FillRectangle(Brushes.Gold,21,40,140,45);}
+                foreach(bool vertical in new[]{true,false})foreach(bool reverse in new[]{true,false}) {
+                    Bloom.PaintWarp(dest,source,new Size(160,110),.3,vertical,reverse,.5);
+                    int near=reverse?1:(vertical?158:108),far=reverse?(vertical?158:108):1;
+                    Verify(dest.GetPixel(vertical?near:5,vertical?5:near).A==0 && dest.GetPixel(vertical?far:5,vertical?5:far).A==255 &&
+                           dest.GetPixel(vertical?near:80,vertical?55:near).A==255,"only the edge nearest the icon pinches");
+                    Bloom.PaintWarp(dest,source,source.Size,1,vertical,reverse,.5);
+                    for(int i=0;i<source.Width;i+=7)for(int j=0;j<source.Height;j+=3)
+                        Verify(dest.GetPixel(i,j).ToArgb()==source.GetPixel(i,j).ToArgb(),"final warp reproduces the content");
+                }
+            }
+            Console.WriteLine("PASS  genie edge orientation, curved silhouette and final content");
+            foreach(bool vertical in new[]{false,true}){
+                var origin=new Rectangle(-1340,932,58,58);
+                foreach(var window in new[]{new Rectangle(-1912,20,376,294),new Rectangle(-841,-57,820,935)}){
+                    Verify(Bloom.FlightBounds(window,origin,vertical,0)==origin && Bloom.FlightBounds(window,origin,vertical,1)==window,"window animation endpoints follow actual icon and window");
+                    var last=origin;
+                    for(int i=1;i<=32;i++){
+                        var next=Bloom.FlightBounds(window,origin,vertical,Motion.Reveal(0,false,i/32.0));
+                        Verify(next.Width>=last.Width && next.Height>=last.Height && Rectangle.Union(window,origin).Contains(next),"application flight stays inside the render surface and grows monotonically");
+                        last=next;
+                    }
+                }
+            }
+            Console.WriteLine("PASS  offset application windows expand from the selected horizontal or vertical Dock icon");
             var area=new Rectangle(-1920,-120,1920,1040);
             var menu=new Size(268,194);
             foreach(var button in new[]{new Rectangle(-120,-110,96,34),new Rectangle(-1910,868,135,42)}) {
@@ -232,6 +355,47 @@ namespace DeskHarbor {
             Console.WriteLine("PASS  mouse capture, drop outside, cancellation and successful drag gesture");
         }
 
+        private static void CheckRenameAndActions(string root){
+            string desk=Directory.CreateDirectory(Path.Combine(root,"rename-desk")).FullName,data=Path.Combine(root,"rename-data");
+            var s=new Store(data,desk);var c=s.Config;
+            Verify(!c.HideTaskbar && !c.HideClock && c.DockActions.Length==0,"opt-in taskbar changes");
+            Verify(DockStatus.Kinds(c).SequenceEqual(new[]{"tray","controls","calendar"}),"tray, controls and clock stay in order");
+            var input=SystemAction.All.Single(a=>a.Id=="input");c.Actions[input.Id]=2;
+            Verify(c.Placement(input)==1 && !c.DockActions.Contains(input),"legacy input placement no longer creates a Dock chip");
+            var work=new Rectangle(-1920,0,1920,1080);var anchor=new Rectangle(-300,1014,36,66);var traySize=new Size(250,150);
+            var flyout=Windows.TrayBounds(work,anchor,traySize,false);
+            Verify(work.Contains(flyout) && flyout.Bottom==anchor.Top-9 && flyout.Left+flyout.Width/2==anchor.Left+anchor.Width/2,"tray opens above the arrow on its own screen");
+            anchor=new Rectangle(-1910,952,58,30);flyout=Windows.TrayBounds(work,anchor,traySize,true);
+            Verify(work.Contains(flyout) && flyout.Left==anchor.Right+9,"vertical tray opens beside the Dock and clamps at screen edge");
+            foreach(bool vertical in new[]{false,true}){
+                var layout=new Dock.LayoutInfo(c,160,480,new Size(114,100),0,vertical,30);
+                int end=DockStatus.Width("controls",layout.Step,vertical)+c.StatusActions.Sum(a=>DockStatus.Width(a.Id,layout.Step,vertical));
+                Verify((vertical?layout.Size.Height:layout.Size.Width)<=480 && end+(layout.PageSize+3)*layout.Step+2*layout.Pad<=480 && layout.Pages>1,"pagination reserves room for all live entries");
+            }
+            c.Actions["search"]=2;c.Actions["notify"]=0;c.HideClock=true;
+            c.Actions["tray"]=0;c.Actions["input"]=1;
+            var app=Library.ForApps(new[]{new AppItem{Name="Example",Target="App!Example",ShellApp=true}}).Single();
+            c.Library.SetCategory(new[]{app},CatalogSettings.Fun);
+            DesktopActions.Rename(s,app,null,"My game");
+            var file=Path.Combine(desk,"draft.txt");File.WriteAllText(file,"unchanged");
+            var doc=Library.HiddenDesktopItem(s.AddCatalogHiddenItem(file));c.Library.SetCategory(new[]{doc},CatalogSettings.Files);
+            var occupied=Path.Combine(desk,"taken.txt");File.WriteAllText(occupied,"other");
+            bool rejected=false;try{DesktopActions.Rename(s,doc,file,"taken");}catch(IOException){rejected=true;}
+            Verify(rejected && File.ReadAllText(occupied)=="other" && File.Exists(file),"no overwrite");
+            DesktopActions.Rename(s,doc,file,"final");
+            string folder=Directory.CreateDirectory(Path.Combine(desk,"Projects")).FullName;
+            File.WriteAllText(Path.Combine(folder,"inside.txt"),"nested");
+            c.AutoHideDesktop=true;var pin=s.AddPath(folder,null);s.Apply(pin);
+            var tile=Library.FolderPin(pin);c.Library.SetCategory(new[]{tile},CatalogSettings.Tools);
+            DesktopActions.Rename(s,tile,folder,"Work");
+            s=new Store(data,desk);c=s.Config;
+            Verify(c.HideClock && c.DockActions.Single().Id=="search" && c.Actions["notify"]==0 && c.StatusActions.Single().Id=="calendar" && c.Actions["input"]==1,"taskbar choices survive restart");
+            Verify(c.Library.DisplayName(app)=="My game" && c.Library.CategoryFor(app)==CatalogSettings.Fun && app.Target=="App!Example","alias preserves app identity");
+            Verify(c.Library.CategoryFor(Library.FolderPin(c.Entries.Single()))==CatalogSettings.Tools,"renamed pin retains group");
+            Verify(c.Library.CategoryFor(Library.HiddenDesktopItem(c.CatalogShortcuts.Single()))==CatalogSettings.Files,"renamed hidden file retains group");
+            Verify(s.ApplyAll(true).Count==0 && File.ReadAllText(Path.Combine(desk,"final.txt"))=="unchanged" && File.ReadAllText(Path.Combine(desk,"Work","inside.txt"))=="nested","restore to new names");
+            Console.WriteLine("PASS  taskbar choices, rename aliases, collision protection, hidden file and pinned folder recovery");
+        }
         private static void CheckDesktopActions(string root) {
             string desk=Directory.CreateDirectory(Path.Combine(root,"return-desktop")).FullName;
             string data=Path.Combine(root,"return-data");var store=new Store(data,desk);
@@ -458,6 +622,14 @@ namespace DeskHarbor {
         }
 
         private static void CheckFirstLaunch(string root) {
+            string shortcut=Path.Combine(root,"fresh-menu",Store.Product+".lnk");
+            string target=System.Windows.Forms.Application.ExecutablePath;
+            Setup.Link(shortcut,target);
+            Verify(Setup.LinkMatches(shortcut,target),"first launch creates missing menu directory");
+            string occupied=Path.Combine(root,"fresh-desktop",Store.Product+".lnk");
+            Directory.CreateDirectory(occupied);
+            Setup.Link(occupied,target);
+            Verify(Directory.Exists(occupied) && Setup.LinkMatches(Path.Combine(root,"fresh-desktop",Store.Product+" (1).lnk"),target),"shortcut respects an existing folder");
             string desktop=Directory.CreateDirectory(Path.Combine(root,"NewDesktop")).FullName;
             string data=Path.Combine(root,"NewProfile");
             string file=Path.Combine(desktop,"Document.txt"), game=Path.Combine(desktop,"Game.url"), other=Path.Combine(desktop,"Other.txt");
@@ -582,6 +754,25 @@ namespace DeskHarbor {
             Console.WriteLine("PASS  large-icon scrolling, multi-selection, filtering and empty results");
         }
 
+        private static void CheckHiddenIcons() {
+            int count=0;
+            using(var started=new ManualResetEvent(false))using(var resume=new ManualResetEvent(false))
+            using(var grid=new IconGrid(true,item=>{
+                if(Interlocked.Increment(ref count)==1){started.Set();resume.WaitOne(2000);}
+                return SystemIcons.Application.ToBitmap();
+            })) {
+                var handle=grid.Handle;
+                grid.SetItems(Enumerable.Range(0,4).Select(i=>new IconItem("Icon","icon"+i,false,false,i,null)));
+                Verify(started.WaitOne(2000),"shell reader started");grid.Hide();resume.Set();
+                var time=Stopwatch.StartNew();
+                while(time.ElapsedMilliseconds<120){Application.DoEvents();Thread.Sleep(1);}
+                Verify(count==1 && grid.CachedCount==0,"hide drops pending and in-flight icon results");
+                grid.Show();
+                while(grid.CachedCount<4 && time.ElapsedMilliseconds<2500){Application.DoEvents();Thread.Sleep(1);}
+                Verify(grid.CachedCount==4 && grid.HasIcon(0),"show restores the full visible range");
+            }
+            Console.WriteLine("PASS  hidden grid stops background lookups and restores visible icons on reopen");
+        }
         private static void CheckSearchDuringSlowIcon() {
             using (var grid = new IconGrid(false, item => {
                 if (item.Path == "slow") Thread.Sleep(450);

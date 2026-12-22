@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -17,7 +18,7 @@ namespace DeskHarbor {
         public bool ShellApp;
     }
 
-    internal static class Windows {
+    internal static partial class Windows {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct ShellFileInfo {
             public IntPtr Icon;
@@ -51,6 +52,16 @@ namespace DeskHarbor {
         [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr argument);
         [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
         [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] private static extern bool SetProcessInformation(IntPtr process,int infoClass,ref uint value,int size);
+        private static bool background;
+        internal static void BackgroundMemory(bool idle) {
+            if(background==idle || Environment.OSVersion.Version.Major<10)return;
+            // Let Windows reclaim cold pages first under pressure. No forced page-outs
+            // or periodic collections that would stall the next launcher animation.
+            uint priority=idle?2u:5u;
+            if(SetProcessInformation(GetCurrentProcess(),0,ref priority,4))background=idle;
+        }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder result, ref int size);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int GetApplicationUserModelId(IntPtr process, ref uint size, StringBuilder result);
         [DllImport("msi.dll",CharSet = CharSet.Unicode)] private static extern uint MsiGetShortcutTarget(string shortcut,StringBuilder product,StringBuilder feature,StringBuilder component);
@@ -88,8 +99,21 @@ namespace DeskHarbor {
         // The Dock and control panel request the same pins on the UI thread. Return
         // independent copies because both callers can adjust contrast and dispose them.
         private static readonly Dictionary<string,Bitmap> pinIcons = new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
-        public static Bitmap GetIcon(Entry e) {
+        public static Bitmap GetIcon(Entry e,int pixels=48) {
             string path = e.ShellApp ? e.Target : Store.LaunchPath(e);
+            // Large pins are already retained by the Dock. Do not keep a second
+            // 256px copy of each one in the settings icon cache.
+            if(pixels>64) {
+                using(var large=ReadPinIcon(e,path,true)) {
+                    if(large!=null) {
+                        int side=Math.Min(large.Width,Math.Min(256,pixels));
+                        if(side==large.Width)return (Bitmap)large.Clone();
+                        var reduced=new Bitmap(side,side,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                        using(var g=Graphics.FromImage(reduced)) {g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;g.DrawImage(large,0,0,side,side);}
+                        return reduced;
+                    }
+                }
+            }
             string key = e.Id+":"+path;
             Bitmap image;
             if (pinIcons.TryGetValue(key,out image)) return (Bitmap)image.Clone();
@@ -103,31 +127,43 @@ namespace DeskHarbor {
             }
             return image;
         }
-        private static Bitmap ReadPinIcon(Entry e,string path) {
+        private static Bitmap ReadPinIcon(Entry e,string path,bool jumbo=false) {
             // A packaged shortcut moved from the desktop can have a generic document icon in the shell cache.
             if (!e.ShellApp && !e.Folder && Store.Same(Path.GetExtension(path),".lnk")) {
                 string id = PackagedLinkId(path);
                 if (id != null) {
-                    var icon = GetIcon(true,id,true);
+                    var icon = GetIcon(true,id,true,jumbo);
                     if (icon != null) return icon;
                 }
             }
-            return GetIcon(e.ShellApp,path,true);
+            return GetIcon(e.ShellApp,path,true,jumbo);
         }
 
-        private static Bitmap PackageIcon(string id) {
+        // Call the shell's existing IDispatch members directly. The dynamic C# binder
+        // otherwise compiles and retains a separate rule at every shortcut/icon call site.
+        private static object ShellCall(object obj,string member,params object[] args) {
+            return obj.GetType().InvokeMember(member,BindingFlags.InvokeMethod,null,obj,args);
+        }
+        private static object ShellProperty(object obj,string member) {
+            return obj.GetType().InvokeMember(member,BindingFlags.GetProperty,null,obj,null);
+        }
+        private static Bitmap PackageIcon(string id,bool jumbo) {
             object shell = null, apps = null, item = null;
             try {
                 shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-                apps = ((dynamic)shell).NameSpace("shell:AppsFolder");
-                item = ((dynamic)apps).ParseName(id);
+                apps = ShellCall(shell,"NameSpace","shell:AppsFolder");
+                item = ShellCall(apps,"ParseName",id);
                 if (item == null) return null;
-                string dir = ((dynamic)item).ExtendedProperty("System.AppUserModel.PackageInstallPath") as string;
-                string logo = ((dynamic)item).ExtendedProperty("System.Tile.SmallLogoPath") as string;
+                string dir = ShellCall(item,"ExtendedProperty","System.AppUserModel.PackageInstallPath") as string;
+                string logo = ShellCall(item,"ExtendedProperty","System.Tile.SmallLogoPath") as string;
                 if (String.IsNullOrEmpty(dir) || String.IsNullOrEmpty(logo) || !Store.Same(Path.GetExtension(logo),".png")) return null;
                 string file = Path.GetFullPath(Path.Combine(dir,logo));
                 if (!Store.Within(dir,file)) return null;
                 string stem = Path.ChangeExtension(file,null);
+                if(jumbo)foreach(var suffix in new[]{".targetsize-256_altform-unplated",".targetsize-128_altform-unplated"}) {
+                    string path=stem+suffix+".png";
+                    if(File.Exists(path))using(var icon=Image.FromFile(path))return new Bitmap(icon);
+                }
                 foreach (string suffix in new[]{".targetsize-96_altform-unplated", ".targetsize-64_altform-unplated", ".targetsize-48_altform-unplated", ".scale-200", ""}) {
                     string path = stem+suffix+".png";
                     if (File.Exists(path)) using (var icon = Image.FromFile(path)) return new Bitmap(icon);
@@ -136,9 +172,9 @@ namespace DeskHarbor {
             return null;
         }
 
-        public static Bitmap GetIcon(bool shellApp, string target, bool extraLarge) {
+        public static Bitmap GetIcon(bool shellApp, string target, bool extraLarge,bool jumbo=false) {
             if (shellApp && extraLarge && target.Contains("!")) {
-                var package = PackageIcon(target);
+                var package = PackageIcon(target,jumbo);
                 if (package != null) return package;
             }
             IntPtr id = IntPtr.Zero;
@@ -151,8 +187,16 @@ namespace DeskHarbor {
                 if (extraLarge) {
                     IntPtr result = shellApp ? ShIdInfo(id, 0, out info, size, 0x4000 | 0x8) : ShInfo(target, 0, out info, size, 0x4000);
                     Guid iid = typeof(ShellImageList).GUID;
-                    if (result != IntPtr.Zero && SHGetImageList(2, ref iid, out images) == 0 && images != null && images.GetIcon(info.Index, 1, out info.Icon) == 0 && info.Icon != IntPtr.Zero)
-                        using (var icon = Icon.FromHandle(info.Icon)) return icon.ToBitmap();
+                    if (result != IntPtr.Zero && SHGetImageList(jumbo?4:2, ref iid, out images) == 0 && images != null && images.GetIcon(info.Index, 1, out info.Icon) == 0 && info.Icon != IntPtr.Zero)
+                        using (var icon = Icon.FromHandle(info.Icon)) {
+                            var pixels=icon.ToBitmap();
+                            if(!jumbo)return pixels;
+                            // Some legacy apps supply a 32px glyph in the corner of an empty jumbo tile.
+                            for(int y=0;y<pixels.Height;y+=8)for(int x=0;x<pixels.Width;x+=8)
+                                if((x>pixels.Width*2/3 || y>pixels.Height*2/3) && pixels.GetPixel(x,y).A>60)return pixels;
+                            pixels.Dispose();return null;
+                        }
+                    if(jumbo)return null;
                     if (info.Icon != IntPtr.Zero) { DestroyIcon(info.Icon); info.Icon = IntPtr.Zero; }
                 }
                 if (shellApp) ShIdInfo(id, 0, out info, size, 0x100 | 0x8);
@@ -169,8 +213,9 @@ namespace DeskHarbor {
             // though WinForms has already set Visible. Check the native window too.
             if (!IsWindowVisible(form.Handle)) ShowWindow(form.Handle,5);
             if (form.WindowState == FormWindowState.Minimized) ShowWindow(form.Handle,9); // SW_RESTORE retains maximized placement.
-            if (!Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(form.Bounds)) && form.WindowState == FormWindowState.Normal) {
-                var work = Screen.FromPoint(Cursor.Position).WorkingArea;
+            if (!(form is QuickControls) && !(form is Catalog && ((Catalog)form).IsLauncher) &&
+                !Screen.AllScreens.Any(s => LiveArea(s).IntersectsWith(form.Bounds)) && form.WindowState == FormWindowState.Normal) {
+                var work = LiveArea(Screen.FromPoint(Cursor.Position));
                 form.Location = new Point(work.X+Math.Max(0,(work.Width-form.Width)/2),work.Y+Math.Max(0,(work.Height-form.Height)/2));
             }
             form.Activate(); form.BringToFront();
@@ -180,9 +225,9 @@ namespace DeskHarbor {
             object shell = null, folder = null, item = null;
             try {
                 shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-                folder = ((dynamic)shell).NameSpace(Path.GetDirectoryName(path));
-                item = ((dynamic)folder).ParseName(Path.GetFileName(path));
-                string id = ((dynamic)item).ExtendedProperty("System.Link.TargetParsingPath") as string;
+                folder = ShellCall(shell,"NameSpace",Path.GetDirectoryName(path));
+                item = ShellCall(folder,"ParseName",Path.GetFileName(path));
+                string id = ShellCall(item,"ExtendedProperty","System.Link.TargetParsingPath") as string;
                 return !String.IsNullOrEmpty(id) && id.Contains("!") && !Path.IsPathRooted(id) ? id : null;
             } catch { return null; } finally { Release(item); Release(folder); Release(shell); }
         }
@@ -232,6 +277,23 @@ namespace DeskHarbor {
         private sealed class AppScan { public Task<List<AppItem>> Task; public DateTime ReadAt; }
         private static readonly AppScan allApps = new AppScan(), catalogApps = new AppScan();
 
+        // A menu change should invalidate the index, not start Explorer enumerations
+        // when nobody can see the results. An older in-flight scan must not repopulate it.
+        internal static void InvalidateAppLists() {
+            lock(AppListGate) { allApps.Task=null;catalogApps.Task=null; }
+        }
+        internal static void ReleaseIdleCaches() {
+            lock(AppListGate) {
+                if(allApps.Task!=null && allApps.Task.IsCompleted)allApps.Task=null;
+                // Keep the small list of identities within the existing 30 s reuse
+                // window, not the form or its bitmaps. Repeated opens need no scan.
+                if(catalogApps.Task!=null && catalogApps.Task.IsCompleted && DateTime.UtcNow-catalogApps.ReadAt>=TimeSpan.FromSeconds(30))catalogApps.Task=null;
+            }
+            foreach(var bitmap in pinIcons.Values)bitmap.Dispose();
+            pinIcons.Clear();
+            BufferedGraphicsManager.Current.Invalidate();
+        }
+
         public static Task<List<AppItem>> GetAppsAsync(bool refresh = false,bool catalog = false) {
             var scan = catalog ? catalogApps : allApps;
             lock (AppListGate) {
@@ -242,14 +304,14 @@ namespace DeskHarbor {
                 StartShellWorker(delegate {
                     try {
                         var apps = GetApps(catalog);
-                        lock (AppListGate) scan.ReadAt = DateTime.UtcNow;
+                        lock (AppListGate) if(scan.Task==completion.Task)scan.ReadAt = DateTime.UtcNow;
                         completion.SetResult(apps);
                     } catch (Exception e) {
-                        lock (AppListGate) scan.Task = null;
+                        lock (AppListGate) if(scan.Task==completion.Task)scan.Task = null;
                         completion.SetException(e);
                     }
                 });
-                return scan.Task;
+                return completion.Task;
             }
         }
 
@@ -268,18 +330,18 @@ namespace DeskHarbor {
             object shell = null, ns = null, list = null, links = null;
             try {
                 shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-                ns = ((dynamic)shell).NameSpace("shell:AppsFolder");
+                ns = ShellCall(shell,"NameSpace","shell:AppsFolder");
                 if (ns != null) {
-                    list = ((dynamic)ns).Items();
-                    int count = ((dynamic)list).Count;
+                    list = ShellCall(ns,"Items");
+                    int count = (int)ShellProperty(list,"Count");
                     for (int i = 0; i < count; ++i) {
                         object x = null;
                         try {
-                            x = ((dynamic)list).Item(i);
+                            x = ShellCall(list,"Item",i);
                             if (x == null) continue;
-                            string name = ((dynamic)x).Name, id = ((dynamic)x).Path;
+                            string name = (string)ShellProperty(x,"Name"), id = (string)ShellProperty(x,"Path");
                             if (String.IsNullOrWhiteSpace(name) || String.IsNullOrWhiteSpace(id) || !catalog && IgnoreName(name)) continue;
-                            string resolved = ((dynamic)x).ExtendedProperty("System.Link.TargetParsingPath") as string;
+                            string resolved = ShellCall(x,"ExtendedProperty","System.Link.TargetParsingPath") as string;
                             if (String.IsNullOrWhiteSpace(resolved)) resolved = KnownFolderTarget(id);
                             string package = id.Contains("!") ? id : null;
                             if (!catalog && (IsWindowsApp(id,resolved) || (resolved != null && Path.IsPathRooted(resolved) && !LaunchExtension(resolved)))) continue;
@@ -350,9 +412,9 @@ namespace DeskHarbor {
             if (shell == null || !String.Equals(Path.GetExtension(path),".lnk",StringComparison.OrdinalIgnoreCase)) return null;
             object link = null;
             try {
-                link = ((dynamic)shell).CreateShortcut(path);
-                string target = ((dynamic)link).TargetPath as string;
-                arguments = ((dynamic)link).Arguments as string ?? "";
+                link = ShellCall(shell,"CreateShortcut",path);
+                string target = ShellProperty(link,"TargetPath") as string;
+                arguments = ShellProperty(link,"Arguments") as string ?? "";
                 if (String.IsNullOrWhiteSpace(target)) return null;
                 target = Environment.ExpandEnvironmentVariables(target);
                 if (Store.Within(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"Installer"),target))
@@ -519,17 +581,20 @@ namespace DeskHarbor {
         }
         internal static bool ExpandingOnPrimary(IntPtr window,bool restoring) {
             var screen=Screen.PrimaryScreen;
-            return MaximizedOnScreen(window,MonitorFromPoint(screen.Bounds.Location,0),screen.Bounds,screen.WorkingArea,restoring);
+            return MaximizedOnScreen(window,MonitorFromPoint(screen.Bounds.Location,0),screen.Bounds,LiveArea(screen),restoring);
         }
-        internal static bool HasMaximizedWindow(Screen screen) {
-            var bounds=screen.Bounds;var work=screen.WorkingArea;
+        internal static bool HasMaximizedWindow(Screen screen,ref IntPtr covering) {
+            var bounds=screen.Bounds;var work=LiveArea(screen);
             var monitor=MonitorFromPoint(bounds.Location,0);
-            bool found=false;
+            // While gaming, most events are for overlays or unrelated windows.
+            // Validate the known covering window before enumerating the desktop.
+            if(covering!=IntPtr.Zero && MaximizedOnScreen(covering,monitor,bounds,work))return true;
+            IntPtr found=IntPtr.Zero;
             EnumWindows(delegate(IntPtr window,IntPtr arg){
-                found=MaximizedOnScreen(window,monitor,bounds,work);
-                return !found;
+                if(!MaximizedOnScreen(window,monitor,bounds,work))return true;
+                found=window;return false;
             },IntPtr.Zero);
-            return found;
+            covering=found;return found!=IntPtr.Zero;
         }
         internal static void PlaceOnTaskbar(IntPtr window) {
             // Transparent taskbars still intercept clicks in the optional overlap mode.
@@ -602,6 +667,7 @@ namespace DeskHarbor {
             private readonly List<IntPtr> hooks=new List<IntPtr>();
             private readonly Action action;
             private readonly Action<IntPtr,bool> layout;
+            public bool TracksLayout {get{return layout!=null;}}
             public ForegroundWatch(Action changed,Action<IntPtr,bool> layoutChanged) {
                 action = changed;layout=layoutChanged;
                 callback = Changed;
@@ -623,9 +689,12 @@ namespace DeskHarbor {
                     action();return;
                 }
                 if(obj!=0 || child!=0 || wnd==IntPtr.Zero)return;
-                if(GetAncestor(wnd,2)!=wnd || (GetWindowLong(wnd,-20)&0x08000080)!=0)return;
+                // The window can already be gone by the time its destroy event arrives.
+                if(evt==0x8001 && wnd!=Covering)return;
+                if(evt!=0x8001 && (GetAncestor(wnd,2)!=wnd || (GetWindowLong(wnd,-20)&0x08000080)!=0))return;
                 layout(wnd,evt==0x17);
             }
+            internal IntPtr Covering;
             public void Dispose() {foreach(var hook in hooks)UnhookWinEvent(hook);hooks.Clear();}
         }
 
