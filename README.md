@@ -6,7 +6,7 @@ Nice Desktop 是一款 Windows 11 桌面 Dock 和应用收纳工具。它可以�
 
 [观看或下载 20 秒宣传片（MP4 · 60 fps）](https://github.com/Nice-strive/Nice-Desktop/raw/refs/heads/main/docs/Nice-Desktop.mp4) · [查看收纳盒展开动图](docs/launcher.gif)
 
-[下载 Nice Desktop 2.6.8 安装包](https://github.com/Nice-strive/Nice-Desktop/raw/refs/heads/main/Nice-Desktop-Setup.exe) · Windows 11
+[下载 Nice Desktop 2.6.8 安装包](https://github.com/Nice-strive/Nice-Desktop/releases/download/v2.6.8/Nice-Desktop-Setup.exe) · Windows 11
 
 此版本优化了从 Dock 还原应用时的最后几帧。打开安装包后按向导选择目录，升级时沿用已有安装位置。
 
