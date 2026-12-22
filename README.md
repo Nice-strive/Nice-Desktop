@@ -2,7 +2,9 @@
 
 Nice Desktop 是一款 Windows 11 桌面 Dock 和应用收纳工具。它可以固定常用应用、搜索和分类文件，并按你的选择隐藏或恢复桌面项目。不需要联网或登录，设置保存在本机。
 
-![Nice Desktop Dock 和应用库的展开动画](docs/launcher.gif)
+[![Nice Desktop · 20 秒功能演示](docs/Nice-Desktop-cover.png)](https://github.com/Nice-strive/Nice-Desktop/raw/refs/heads/main/docs/Nice-Desktop.mp4)
+
+[观看或下载 20 秒宣传片（MP4 · 60 fps）](https://github.com/Nice-strive/Nice-Desktop/raw/refs/heads/main/docs/Nice-Desktop.mp4) · [查看收纳盒展开动图](docs/launcher.gif)
 
 从 [Releases](../../releases) 下载 Windows 安装包，打开后按向导选择安装目录。安装完成后可从开始菜单搜索「Nice Desktop」打开。随 Windows 启动可以在安装向导或「显示规则」里选择。也可以按文末说明自行编译安装包。
 
